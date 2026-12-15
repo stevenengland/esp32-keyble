@@ -199,8 +199,10 @@ private:
             replyPlain(CONNECTION_INFO, std::string(1, message[1]) + lockNonce + std::string("\x00\x01\x02", 3));
             return;
         }
-        if (type == PAIRING_REQUEST)
-            return; // the lock's answer to pairing is not modelled
+        if (type == PAIRING_REQUEST) {
+            replySecure(ANSWER_WITH_SECURITY, std::string(8, '\0'));
+            return;
+        }
         std::string plain;
         if (!openSecure(message, plain))
             return;

@@ -218,6 +218,20 @@ void test_multi_fragment_request_is_received_complete_by_the_lock() {
     TEST_ASSERT_EQUAL(30, pairing.size());
 }
 
+void test_pairing_request_is_not_written_again_once_the_lock_answered_it() {
+    // Given a lock that answers a pairing request with ANSWER_WITH_SECURITY
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the pairing request is sent and the client keeps running well past the resend time
+    keyble.pairingRequest("ffeeddccbbaa99887766554433221100");
+    runUntil(keyble, radio, clock, [] { return false; }, 15000);
+
+    // Then the lock received the connection request and the pairing request once each
+    TEST_ASSERT_EQUAL(2, radio.receivedMessages.size());
+}
+
 void test_disconnect_closes_the_connection() {
     // Given a connected lock that answered a status request
     FakeClock clock;
@@ -492,6 +506,7 @@ int main() {
     RUN_TEST(test_multi_fragment_reply_is_assembled_and_reports_the_status);
     RUN_TEST(test_three_fragment_reply_is_acknowledged_fragment_by_fragment);
     RUN_TEST(test_multi_fragment_request_is_received_complete_by_the_lock);
+    RUN_TEST(test_pairing_request_is_not_written_again_once_the_lock_answered_it);
     RUN_TEST(test_disconnect_closes_the_connection);
     RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);

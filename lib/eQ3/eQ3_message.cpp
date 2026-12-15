@@ -91,6 +91,9 @@ void eQ3Message::Message::decode() {
 // -----------------------------------------------------------------------------
 // --[answerType]---------------------------------------------------------------
 // -----------------------------------------------------------------------------
+// Answers as keyble.js awaits them: Connection_Request -> CONNECTION_INFO, Status_Request ->
+// STATUS_INFO, Pairing_Request -> ANSWER_WITH_SECURITY. Its send_command awaits none; the lock
+// sends ANSWER_WITH_SECURITY after a command, which is what releases it here.
 // The default is a request nobody sends; the fragment ack that releases it cannot arrive for it.
 char eQ3Message::Message::answerType() const {
     return FRAGMENT_ACK;
@@ -302,5 +305,5 @@ char eQ3Message::CommandMessage::answerType() const {
 // --[answerType]---------------------------------------------------------------
 // -----------------------------------------------------------------------------
 char eQ3Message::PairingRequestMessage::answerType() const {
-    return 0x01;
+    return static_cast<char>(0x81); // keyble.js pair(): await_message('ANSWER_WITH_SECURITY')
 }
