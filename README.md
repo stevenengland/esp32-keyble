@@ -22,6 +22,23 @@ Some changes/additions made:
 - boot button on the ESP32 board toggles the lock
 - changed partion table
 
+## Development
+
+Unit tests run on the host, without the board: `pio test -e native`. The
+protocol code (`lib/eQ3`) and the MQTT/WiFi/BLE flow (`lib/Bridge`) are tested
+through their public interfaces against fakes of the hardware in
+`test/support`, including a fake Smart Lock that speaks the keyble protocol.
+
+No local compiler is needed; the scripts run PlatformIO in Docker:
+
+```powershell
+scripts/test.ps1                  # native unit tests
+scripts/test.ps1 run -e esp32dev  # firmware build
+```
+
+`scripts/test.sh` does the same from a POSIX shell. CI runs both on every pull
+request.
+
 Step by step setup:
 
 - Erase the flash first because of SPIFFS usage and maybe stored old WiFi credentials.

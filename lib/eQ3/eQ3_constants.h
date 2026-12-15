@@ -5,6 +5,7 @@
 #ifndef DOOR_OPENER_CONST_H
 #define DOOR_OPENER_CONST_H
 
+#include <cstdint>
 #include <string>
 
 typedef enum {

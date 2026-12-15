@@ -1,0 +1,160 @@
+#include <functional>
+#include <string>
+#include <unity.h>
+#include "FakeClock.h"
+#include "FakeSmartLock.h"
+#include "Log.h"
+#include "eQ3.h"
+
+namespace {
+const std::string LOCK_ADDRESS = "00:1a:22:aa:bb:cc";
+const std::string USER_KEY = "00112233445566778899aabbccddeeff";
+const unsigned char USER_ID = 1;
+
+uint32_t nextRandom = 0;
+uint32_t countingRandom() {
+    return nextRandom++;
+}
+
+// Lets the lock worker and the BLE stack run until done() holds or time runs out.
+void runUntil(eQ3 &keyble, FakeSmartLock &radio, FakeClock &clock, std::function<bool()> done, uint32_t maxMs = 120000) {
+    for (uint32_t elapsed = 0; !done() && elapsed < maxMs; elapsed += 10) {
+        keyble.poll();
+        radio.deliverEvents();
+        clock.advance(10);
+    }
+}
+} // namespace
+
+void setUp() {
+    Log::setSink([](const std::string &) {});
+    nextRandom = 0;
+}
+
+void tearDown() {}
+
+void test_status_request_reports_the_lock_status() {
+    // Given a locked lock in range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the lock reports it is locked
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
+void test_status_request_records_the_signal_strength_of_the_lock() {
+    // Given a lock in range with a weak signal
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.rssi = -91;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the RSSI seen while scanning is kept
+    TEST_ASSERT_EQUAL(-91, keyble._RSSI);
+}
+
+void test_status_request_keeps_the_battery_flags() {
+    // Given a lock in range with a low battery
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.battery = FakeSmartLock::BATTERY_LOW;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the raw status data carries the low-battery flag
+    TEST_ASSERT_EQUAL_HEX8(FakeSmartLock::BATTERY_LOW, (uint8_t) keyble.raw_data[1]);
+}
+
+void test_unlock_command_unlocks_the_lock_and_reports_it() {
+    // Given a locked lock in range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When it is told to unlock
+    keyble.unlock();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the lock accepted the command and the new state is reported
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, radio.lockStatus);
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+}
+
+void test_open_command_opens_the_lock_and_reports_it() {
+    // Given a locked lock in range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When it is told to open
+    keyble.open();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the lock opened and the new state is reported
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_OPEN, radio.lockStatus);
+    TEST_ASSERT_EQUAL(OPENED, keyble._LockStatus);
+}
+
+void test_reply_with_a_wrong_authentication_value_is_ignored() {
+    // Given a lock whose replies fail authentication
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.corruptReplyAuth = true;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+
+    // Then no status is taken from the reply
+    TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
+}
+
+void test_disconnect_closes_the_connection() {
+    // Given a connected lock that answered a status request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // When the connection is closed
+    keyble.disconnect();
+    radio.deliverEvents();
+
+    // Then the client is disconnected
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_status_request_reports_the_lock_status);
+    RUN_TEST(test_status_request_records_the_signal_strength_of_the_lock);
+    RUN_TEST(test_status_request_keeps_the_battery_flags);
+    RUN_TEST(test_unlock_command_unlocks_the_lock_and_reports_it);
+    RUN_TEST(test_open_command_opens_the_lock_and_reports_it);
+    RUN_TEST(test_reply_with_a_wrong_authentication_value_is_ignored);
+    RUN_TEST(test_disconnect_closes_the_connection);
+    return UNITY_END();
+}

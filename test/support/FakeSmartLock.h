@@ -1,0 +1,165 @@
+#ifndef TEST_SUPPORT_FAKE_SMART_LOCK_H
+#define TEST_SUPPORT_FAKE_SMART_LOCK_H
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <string>
+#include <vector>
+#include "BleTransport.h"
+#include "eQ3_util.h"
+
+// An eQ-3 Smart Lock on the other end of the radio. It speaks the keyble
+// protocol: nonce exchange, authenticated status requests and commands. It
+// only checks and builds frames with the crypto helpers, which test_crypto
+// verifies against an independent reference implementation.
+//
+// Notifications and disconnects are queued like the BLE stack's own task would
+// deliver them; deliverEvents() hands them to the listener.
+class FakeSmartLock : public BleTransport {
+public:
+    static constexpr uint8_t STATUS_UNLOCKED = 2;
+    static constexpr uint8_t STATUS_LOCKED = 3;
+    static constexpr uint8_t STATUS_OPEN = 4;
+    static constexpr uint8_t BATTERY_OK = 0x01;
+    static constexpr uint8_t BATTERY_LOW = 0x81;
+
+    FakeSmartLock(std::string address, const std::string &userKeyHex)
+        : address(address), userKey(hexstring_to_string(userKeyHex)) {}
+
+    // --- scenario knobs
+    bool inRange = true;
+    int rssi = -70;
+    uint8_t lockStatus = STATUS_LOCKED;
+    uint8_t battery = BATTERY_OK;
+    bool corruptReplyAuth = false;
+
+    // --- what the client did
+    std::vector<std::string> received;
+    int scans = 0;
+
+    void deliverEvents() {
+        while (!pending.empty()) {
+            auto event = pending.front();
+            pending.pop_front();
+            event();
+        }
+    }
+
+    // --- BleTransport
+    void setListener(BleTransportListener *newListener) override { listener = newListener; }
+
+    void startScan(uint32_t) override {
+        scans++;
+        if (inRange)
+            later([this] { listener->onDeviceFound(address, rssi); });
+    }
+
+    void stopScan() override {}
+
+    bool connect(const std::string &target) override {
+        if (!inRange || target != address)
+            return false;
+        connected = true;
+        listener->onConnected();
+        return true;
+    }
+
+    void openLockChannel() override {}
+
+    void write(const std::string &fragment) override {
+        received.push_back(fragment);
+        respondTo(fragment);
+    }
+
+    void disconnect() override {
+        if (!connected)
+            return;
+        connected = false;
+        later([this] { listener->onDisconnected(); });
+    }
+
+private:
+    static constexpr uint8_t CONNECTION_REQUEST = 0x02;
+    static constexpr uint8_t CONNECTION_INFO = 0x03;
+    static constexpr uint8_t STATUS_CHANGED = 0x05;
+    static constexpr uint8_t ANSWER_WITH_SECURITY = 0x81;
+    static constexpr uint8_t STATUS_REQUEST = 0x82;
+    static constexpr uint8_t STATUS_INFO = 0x83;
+    static constexpr uint8_t COMMAND = 0x87;
+
+    void later(std::function<void()> event) { pending.push_back(event); }
+
+    void notify(std::string message) {
+        std::string fragment(1, '\x80');
+        fragment += message;
+        fragment.resize(16, '\0');
+        later([this, fragment] { listener->onNotify(fragment); });
+    }
+
+    void respondTo(const std::string &fragment) {
+        uint8_t type = fragment[1];
+        if (type == CONNECTION_REQUEST) {
+            clientNonce = fragment.substr(3, 8);
+            replyPlain(CONNECTION_INFO, std::string(1, fragment[2]) + lockNonce + std::string("\x00\x01\x02", 3));
+            return;
+        }
+        std::string plain;
+        if (!openSecure(fragment.substr(1), plain))
+            return;
+        if (type == STATUS_REQUEST) {
+            replySecure(STATUS_INFO, statusPayload());
+        } else if (type == COMMAND) {
+            static const uint8_t statusAfterCommand[] = {STATUS_LOCKED, STATUS_UNLOCKED, STATUS_OPEN};
+            lockStatus = statusAfterCommand[(uint8_t) plain[0]];
+            replySecure(ANSWER_WITH_SECURITY, std::string(1, '\0'));
+            replyPlain(STATUS_CHANGED, "");
+        }
+    }
+
+    // Decrypts a client message and checks its authentication value.
+    bool openSecure(const std::string &message, std::string &plain) {
+        char type = message[0];
+        std::string encrypted = message.substr(1, 8);
+        uint16_t counter = ((uint8_t) message[9] << 8) | (uint8_t) message[10];
+        std::string auth = message.substr(11, 4);
+        plain = crypt_data(encrypted, type, lockNonce, counter, userKey);
+        return compute_auth_value(plain, type, lockNonce, counter, userKey) == auth;
+    }
+
+    void replyPlain(uint8_t type, const std::string &data) {
+        notify(std::string(1, (char) type) + data);
+    }
+
+    void replySecure(uint8_t type, std::string data) {
+        data.resize(8, '\0');
+        lockCounter++;
+        std::string auth = compute_auth_value(data, type, clientNonce, lockCounter, userKey);
+        if (corruptReplyAuth)
+            auth[0] ^= 0xFF;
+        std::string message(1, (char) type);
+        message += crypt_data(data, type, clientNonce, lockCounter, userKey);
+        message += (char) (lockCounter >> 8);
+        message += (char) lockCounter;
+        message += auth;
+        notify(message);
+    }
+
+    std::string statusPayload() {
+        std::string payload(3, '\0');
+        payload[1] = (char) battery;
+        payload[2] = (char) lockStatus;
+        return payload;
+    }
+
+    std::string address;
+    std::string userKey;
+    BleTransportListener *listener = nullptr;
+    bool connected = false;
+    std::deque<std::function<void()>> pending;
+    std::string lockNonce = std::string("\xA0\xA1\xA2\xA3\xA4\xA5\xA6\xA7", 8);
+    std::string clientNonce;
+    uint16_t lockCounter = 0;
+};
+
+#endif // TEST_SUPPORT_FAKE_SMART_LOCK_H

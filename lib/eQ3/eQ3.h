@@ -1,10 +1,16 @@
 #ifndef DOOR_OPENER_EQ3_H
 #define DOOR_OPENER_EQ3_H
 
-#include <BLEScan.h>
-#include <BLEClient.h>
-#include <queue>
+#include <cstdint>
+#include <ctime>
 #include <functional>
+#include <map>
+#include <queue>
+#include <string>
+#include <vector>
+#include "BleTransport.h"
+#include "Clock.h"
+#include "Mutex.h"
 #include "eQ3_constants.h"
 #include "eQ3_message.h"
 
@@ -12,60 +18,53 @@
 #define BLE_UUID_WRITE "3141dd40-15db-11e6-a24b-0002a5d5c51b"
 #define BLE_UUID_READ "359d4820-15db-11e6-82bd-0002a5d5c51b"
 #define LOCK_TIMEOUT 35
-class eQ3;
 
-typedef std::function<void(void*, eQ3*)> KeyBleStatusHandler;
-
-void tickTask(void *params);
-void notify_func(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify);
-class eQ3 : public BLEAdvertisedDeviceCallbacks, public BLEClientCallbacks/*, public BLERemoteCharacteristicCallbacks*/ {
-    friend void tickTask(void *params);
-    bool onTick();
+class eQ3 : public BleTransportListener {
     std::map<ConnectionState,std::function<void(void)>> queue;
 
-    void onConnect(BLEClient *pClient);
-    void connectHandler();
-    void onDisconnect(BLEClient *pClient);
-    void onResult(BLEAdvertisedDevice advertisedDevice);
     void sendNextFragment();
     void exchangeNonces();
     bool sendMessage(eQ3Message::Message *msg);
     void sendCommand(CommandType command);
-
-    friend BLEClient;
-    friend BLEScan;
+    time_t nowSeconds();
 
     std::queue<eQ3Message::MessageFragment> sendQueue;
     std::vector<eQ3Message::MessageFragment> recvFragments;
 
     string address;
 
-    BLEScan *bleScan;
-    
-    BLERemoteCharacteristic *sendChar;
-    BLERemoteCharacteristic *recvChar;
-    BLEAdvertisedDevice *device;
+    BleTransport &transport;
+    Clock &clock;
+    std::function<uint32_t()> random;
 
     time_t lastActivity = 0;
 
-    SemaphoreHandle_t mutex;
+    Mutex mutex;
     std::function<void(LockStatus)> onStatusChange;
 public:
     ClientState state;
-    BLEClient *bleClient;
-    int _LockStatus;
-    int _RSSI;
+    int _LockStatus = 0;
+    int _RSSI = 0;
     std::string raw_data;
     void lock();
     void unlock();
     void open();
     void pairingRequest(std::string cardkey);
     void connect();
+    void disconnect();
     void updateInfo();
     void toggle();
     void setOnStatusChange(std::function<void(LockStatus)> cb);
-    void onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify);
-    eQ3(std::string ble_address, std::string user_key, unsigned char user_id = 0xFF);
+    // Advances the connection state machine; the board calls it from a worker task.
+    bool poll();
+
+    void onDeviceFound(const std::string &address, int rssi) override;
+    void onConnected() override;
+    void onDisconnected() override;
+    void onNotify(const std::string &data) override;
+
+    eQ3(BleTransport &transport, Clock &clock, std::function<uint32_t()> random,
+        std::string ble_address, std::string user_key, unsigned char user_id = 0xFF);
 };
 
 #endif //DOOR_OPENER_EQ3_H

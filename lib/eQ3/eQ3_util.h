@@ -5,6 +5,11 @@
 #ifndef DOOR_OPENER_UTIL_H
 #define DOOR_OPENER_UTIL_H
 
+#include <cstdint>
+#include <string>
+
+using std::string;
+
 std::string string_to_hex(const std::string &input);
 std::string hexstring_to_string(const std::string &hex_chars);
 
