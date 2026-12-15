@@ -11,6 +11,7 @@
 using namespace std;
 
 #define SEMAPHORE_WAIT_TIME_MS 10000
+#define RESEND_AFTER_SECONDS 5
 
 // -----------------------------------------------------------------------------
 // --[ctor]---------------------------------------------------------------------
@@ -369,7 +370,10 @@ void eQ3::pairingRequest(std::string cardkey) {
 void eQ3::sendNextFragment() {
     if (sendQueue.empty())
         return;
-    if (sendQueue.front().sent && std::difftime(sendQueue.front().timeSent, nowSeconds()) < 5)
+    // A fragment the lock has not answered within RESEND_AFTER_SECONDS is written again.
+    // Resends are not capped: the bridge gives up on a request after its own timeout, and a
+    // disconnect clears the send queue, so a lock that stays silent cannot keep this running.
+    if (sendQueue.front().sent && nowSeconds() - sendQueue.front().timeSent < RESEND_AFTER_SECONDS)
         return;
     sendQueue.front().sent = true;
     string data = sendQueue.front().data;

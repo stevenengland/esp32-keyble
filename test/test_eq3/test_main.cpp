@@ -147,6 +147,55 @@ void test_disconnect_closes_the_connection() {
     TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
 }
 
+void test_fragment_the_lock_never_received_is_written_again_after_5_seconds() {
+    // Given a lock that loses the first write of the client
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.writesToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested and the lock stays silent
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+
+    // Then the lost fragment is written again and the request succeeds
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_TRUE(radio.received.size() >= 2);
+    TEST_ASSERT_EQUAL_STRING(radio.received[0].c_str(), radio.received[1].c_str());
+}
+
+void test_fragment_is_not_written_again_before_5_seconds_pass() {
+    // Given a lock that loses the first write of the client
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.writesToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.updateInfo();
+
+    // When the lock stays silent for just under 5 seconds
+    runUntil(keyble, radio, clock, [] { return false; }, 4900);
+
+    // Then the fragment was written only once
+    TEST_ASSERT_EQUAL(1, radio.received.size());
+}
+
+void test_fragment_is_written_again_until_the_lock_answers() {
+    // Given a lock that loses the first three writes of the client
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.writesToLose = 3;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 30000);
+
+    // Then the fragment is resent until the lock answers and the request succeeds
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -156,5 +205,8 @@ int main() {
     RUN_TEST(test_open_command_opens_the_lock_and_reports_it);
     RUN_TEST(test_reply_with_a_wrong_authentication_value_is_ignored);
     RUN_TEST(test_disconnect_closes_the_connection);
+    RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
+    RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
+    RUN_TEST(test_fragment_is_written_again_until_the_lock_answers);
     return UNITY_END();
 }
