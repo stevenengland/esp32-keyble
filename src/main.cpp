@@ -96,7 +96,7 @@ void greenLEDOn(int duration)
 // ---[MqttCallback]------------------------------------------------------------
 void MqttCallback(char *topic, byte *payload, unsigned int length)
 {
-  Serial.print("# Message received: ");
+  Serial.print("# MQTT: Message received: ");
   // pair
   if (payload[0] == '6')
   {
@@ -145,7 +145,7 @@ void assembleTopicAndSend(string topicPart1, string topicPart2, string message)
 {
   string topic = topicPart1 + topicPart2;
   mqttClient.publish(topic.c_str(), message.c_str());
-  Serial.print("# published ");
+  Serial.print("# MQTT: published ");
   Serial.print(topic.c_str());
   Serial.print("/");
   Serial.println(message.c_str());
@@ -204,7 +204,7 @@ void MqttPublish()
   strRSSI.toCharArray(charBuffer3, 4);
   assembleTopicAndSend(MqttTopic, MQTT_PUB4, charBuffer3);
   mqtt_pub4 = charBuffer3;
-  Serial.println("# waiting for command...");
+  Serial.println("# MQTT: waiting for command...");
 }
 // ---[MQTT-Setup]--------------------------------------------------------------
 void SetupMqtt()
@@ -213,18 +213,18 @@ void SetupMqtt()
   { // Loop until we're reconnected to the MQTT server
     mqttClient.setServer(MqttServerName, MqttPort);
     mqttClient.setCallback(&MqttCallback);
-    Serial.println("# Connect to MQTT-Broker... ");
+    Serial.println("# MQTT: Connect to MQTT-Broker... ");
     if (mqttClient.connect(MqttTopic.c_str(), MqttUserName.c_str(), MqttUserPass.c_str()))
     {
-      Serial.println("# Connected!");
+      Serial.println("# MQTT: Connected!");
       std::string topic = std::string(MqttTopic) + std::string(MQTT_SUB);
       mqttClient.subscribe(topic.c_str());
-      Serial.print("subscribed to topic: ");
+      Serial.print("# MQTT: Subscribed to topic: ");
       Serial.println(topic.c_str());
     }
     else
     {
-      Serial.print("!!! error, rc=");
+      Serial.print("# MQTT: !!! error, rc=");
       Serial.println(mqttClient.state());
     }
   }
@@ -245,12 +245,12 @@ void SetWifi(bool active)
   if (active)
   {
     WiFi.mode(WIFI_STA);
-    Serial.println("# WiFi enabled");
+    Serial.println("# WiFi: Enabled");
   }
   else
   {
     WiFi.mode(WIFI_OFF);
-    Serial.println("# WiFi disabled");
+    Serial.println("# WiFi: Disabled");
   }
 }
 // ---[SetupWiFi]---------------------------------------------------------------
@@ -259,21 +259,21 @@ void SetupWifi()
   WiFi.begin(ssid.c_str(), password.c_str());
   if (WiFi.status() == WL_CONNECTED)
   {
-    Serial.println("# WIFI: connected to SSiD: " + WiFi.SSID());
+    Serial.println("# WiFi: Connected to SSiD: " + WiFi.SSID());
   }
   int maxWait = 100;
   while (WiFi.status() != WL_CONNECTED)
   {
-    Serial.println("# WIFI: checking SSiD: " + WiFi.SSID());
+    Serial.println("# WiFi: Checking SSiD: " + WiFi.SSID());
     delay(500);
 
     if (maxWait <= 0)
       ESP.restart();
     maxWait--;
   }
-  Serial.println("# WIFI: connected!");
-  Serial.println("# WIFI: signalquality: " + String(GetWifiSignalQuality()) + "%");
-  Serial.println("# WiFi connected to IP: " + WiFi.localIP().toString());
+  Serial.println("# WiFi: Connected!");
+  Serial.println("# WiFi: Signalquality: " + String(GetWifiSignalQuality()) + "% - RSSI = " + String(WiFi.RSSI()));
+  Serial.println("# WiFi: Connected to IP: " + WiFi.localIP().toString());
 }
 // ---[Setup]-------------------------------------------------------------------
 void setup()
@@ -294,20 +294,6 @@ void setup()
 
   greenLEDOn(500);
 
-  // Bluetooth - Set and output power parameter
-  BLEDevice::init("");
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BlePowerValue);
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, BlePowerValue);
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN, BlePowerValue);
-  int pwrAdv = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV);
-  int pwrScan = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_SCAN);
-  int pwrDef = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT);
-  Serial.println("Power Settings: (ADV,SCAN,DEFAULT)"); // all should show index7, aka +9dbm
-  Serial.println(pwrAdv);
-  Serial.println(pwrScan);
-  Serial.println(pwrDef);
-  BLEDevice::deinit(false);
-
   keyble = new eQ3(KeyBleMac, KeyBleUserKey, KeyBleUserId);
   // get lockstatus on boot
   do_status = true;
@@ -324,7 +310,7 @@ void loop()
   {
     if (WiFi.status() != WL_CONNECTED)
     {
-      Serial.println("# WiFi disconnected, reconnect...");
+      Serial.println("# WiFi: Disconnected, reconnect...");
       SetupWifi();
       redLEDOn(0);
     }
@@ -336,7 +322,7 @@ void loop()
         redLEDOn(0);
         if (WiFi.status() == WL_CONNECTED)
         {
-          Serial.println("# MQTT disconnected, reconnect...");
+          Serial.println("# MQTT: Disconnected, reconnect...");
           SetupMqtt();
           greenLEDOn(500);
           if (statusUpdated)
@@ -354,11 +340,24 @@ void loop()
   if (do_open || do_lock || do_unlock || do_status || do_toggle || do_pair)
   {
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
-    Serial.println("Reset /command before executing command.");
+    Serial.println("# MQTT: Reset /command before executing command.");
     assembleTopicAndSend(MqttTopic, MQTT_SUB, "0");
 
-    Serial.println("init BLE device");
+    Serial.println("# BLE: init BLE device");
     BLEDevice::init("");
+    // Bluetooth - Set and output power parameter
+    esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BlePowerValue);
+    esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, BlePowerValue);
+    esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN, BlePowerValue);
+    int pwrAdv = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV);
+    int pwrScan = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_SCAN);
+    int pwrDef = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT);
+    Serial.print("# BLE: Power Settings: ADV/SCAN/DEFAULT -- "); // all should show index7, aka +9dbm
+    Serial.print(pwrAdv);
+    Serial.print("/");
+    Serial.print(pwrScan);
+    Serial.print("/");
+    Serial.println(pwrDef);
     String str_task = "working";
     char charBuffer4[8];
     str_task.toCharArray(charBuffer4, 8);
@@ -454,7 +453,7 @@ void loop()
         if (timeout)
         {
           finished = true;
-          Serial.println("!!! Lockstatus 1 - timeout !!!");
+          Serial.println("# BLE: !!! Lockstatus 1 - timeout !!!");
         }
       }
       else if (keyble->_LockStatus == -1)
@@ -464,7 +463,7 @@ void loop()
         {
           keyble->_LockStatus = 9; // timeout
           finished = true;
-          Serial.println("!!! Lockstatus -1 - timeout !!!");
+          Serial.println("# BLE: !!! Lockstatus -1 - timeout !!!");
         }
       }
       else if (keyble->_LockStatus != 1)
@@ -475,7 +474,7 @@ void loop()
 
       if (finished)
       {
-        Serial.println("# Done!");
+        Serial.println("# BLE: Done!");
         do
         {
           keyble->bleClient->disconnect();
@@ -485,7 +484,7 @@ void loop()
         delay(100);
         yield();
 
-        Serial.println("de-init BLE device");
+        Serial.println("# BLE: De-init BLE device");
         BLEDevice::deinit(false);
         delay(2000);
 
