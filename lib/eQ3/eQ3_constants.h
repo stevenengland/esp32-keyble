@@ -41,4 +41,8 @@ typedef enum {
     OPENED = 4
 } LockStatus;
 
+// Stand-ins for a lock status while no real one is known (see LockReport).
+const int LOCK_STATUS_AWAITING_ANSWER = -1; // a request is out, the lock has not answered yet
+const int LOCK_STATUS_TIMED_OUT = 9;        // the caller gave up waiting for the answer
+
 #endif //DOOR_OPENER_CONST_H

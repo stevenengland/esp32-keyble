@@ -70,7 +70,7 @@ std::string lockStatusName(int status) {
         return "locked";
     if (status == 4)
         return "open";
-    if (status == 9)
+    if (status == LOCK_STATUS_TIMED_OUT)
         return "timeout";
     return "unknown";
 }
@@ -163,7 +163,8 @@ void Bridge::publish(const std::string &topicSuffix, const std::string &message)
 
 void Bridge::publishState() {
     statusUpdated = false;
-    status = keyble._LockStatus;
+    LockReport report = keyble.report();
+    status = report.status;
     publish(MQTT_PUB, lockStatusName(status));
 
     clock.delay(100);
@@ -171,12 +172,12 @@ void Bridge::publishState() {
     publish(MQTT_PUB2, "waiting");
 
     // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
-    if (keyble.raw_data.size() > 1) {
-        bool batteryLow = (static_cast<uint8_t>(keyble.raw_data[1]) & BATTERY_LOW_FLAG) != 0;
+    if (report.rawData.size() > 1) {
+        bool batteryLow = (static_cast<uint8_t>(report.rawData[1]) & BATTERY_LOW_FLAG) != 0;
         publish(MQTT_PUB3, batteryLow ? "false" : "true");
     }
 
-    publish(MQTT_PUB4, Log::decimal(keyble._RSSI));
+    publish(MQTT_PUB4, Log::decimal(report.rssi));
     Log::line("# MQTT: waiting for command...");
 }
 
@@ -361,7 +362,7 @@ void Bridge::startNextCommand() {
     redLedOn(0);
     board.yield();
     waitForAnswer = true;
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     starttime = clock.millis();
 
     if (command == COMMAND_OPEN) {
@@ -399,8 +400,10 @@ void Bridge::finishCommandWhenAnswered() {
     bool timeout = (clock.millis() - starttime > LOCK_TIMEOUT * 2000 + 1000);
     bool finished = false;
 
-    if ((keyble._LockStatus != -1) || timeout) {
-        if (keyble._LockStatus == 1) {
+    int lockStatus = keyble.report().status;
+
+    if ((lockStatus != LOCK_STATUS_AWAITING_ANSWER) || timeout) {
+        if (lockStatus == MOVING) {
             // A status request for a toggle does not wait for the lock to stop moving:
             // the toggle is dropped and the user can try again.
             if (timeout || toggleAskedForStatus) {
@@ -408,13 +411,13 @@ void Bridge::finishCommandWhenAnswered() {
                 if (timeout)
                     Log::line("# BLE: !!! Lockstatus 1 - timeout !!!");
             }
-        } else if (keyble._LockStatus == -1) {
+        } else if (lockStatus == LOCK_STATUS_AWAITING_ANSWER) {
             if (timeout) {
-                keyble._LockStatus = 9; // timeout
+                keyble.markAnswerTimedOut();
                 finished = true;
                 Log::line("# BLE: !!! Lockstatus -1 - timeout !!!");
             }
-        } else if (keyble._LockStatus != 1) {
+        } else {
             finished = true;
         }
 
