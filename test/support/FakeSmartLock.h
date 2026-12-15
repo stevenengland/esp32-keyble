@@ -15,7 +15,9 @@
 // verifies against an independent reference implementation.
 //
 // Notifications and disconnects are queued like the BLE stack's own task would
-// deliver them; deliverEvents() hands them to the listener.
+// deliver them; deliverEvents() hands them to the listener. A message longer
+// than one 16-byte fragment is sent fragment by fragment: like the real lock,
+// it holds back the next fragment until the client acknowledged the last one.
 class FakeSmartLock : public BleTransport {
 public:
     static constexpr uint8_t STATUS_UNLOCKED = 2;
@@ -34,9 +36,13 @@ public:
     uint8_t battery = BATTERY_OK;
     bool corruptReplyAuth = false;
     int writesToLose = 0; // the next N writes are recorded but never reach the lock
+    // A status reply carries 8 payload bytes in one fragment; every extra
+    // fragment adds 15 more, as the protocol pads secure payloads to 8 + 15n.
+    int statusReplyFragments = 1;
 
     // --- what the client did
     std::vector<std::string> received;
+    std::vector<std::string> fragmentAcks;
     int scans = 0;
 
     void deliverEvents() {
@@ -85,6 +91,7 @@ public:
     }
 
 private:
+    static constexpr uint8_t FRAGMENT_ACK = 0x00;
     static constexpr uint8_t CONNECTION_REQUEST = 0x02;
     static constexpr uint8_t CONNECTION_INFO = 0x03;
     static constexpr uint8_t STATUS_CHANGED = 0x05;
@@ -95,15 +102,44 @@ private:
 
     void later(std::function<void()> event) { pending.push_back(event); }
 
-    void notify(std::string message) {
-        std::string fragment(1, '\x80');
-        fragment += message;
-        fragment.resize(16, '\0');
-        later([this, fragment] { listener->onNotify(fragment); });
+    void notify(const std::string &message) {
+        const size_t payloadSize = 15;
+        size_t fragments = (message.size() + payloadSize - 1) / payloadSize;
+        for (size_t i = 0; i < fragments; i++) {
+            std::string fragment(1, (char) ((i ? 0x00 : 0x80) + (fragments - 1 - i)));
+            fragment += message.substr(i * payloadSize, payloadSize);
+            fragment.resize(16, '\0');
+            outbox.push_back(fragment);
+        }
+        releaseFragments();
+    }
+
+    // Hands fragments to the radio until one needs an acknowledgement.
+    void releaseFragments() {
+        while (!awaitedAck && !outbox.empty()) {
+            std::string fragment = outbox.front();
+            outbox.pop_front();
+            bool lastOfMessage = (fragment[0] & 0x7F) == 0;
+            if (!lastOfMessage)
+                awaitedAck = (uint8_t) fragment[0];
+            later([this, fragment] { listener->onNotify(fragment); });
+        }
+    }
+
+    void acknowledge(const std::string &ackFrame) {
+        fragmentAcks.push_back(ackFrame);
+        if (awaitedAck && (uint8_t) ackFrame[2] == awaitedAck) {
+            awaitedAck = 0;
+            releaseFragments();
+        }
     }
 
     void respondTo(const std::string &fragment) {
         uint8_t type = fragment[1];
+        if (type == FRAGMENT_ACK) {
+            acknowledge(fragment);
+            return;
+        }
         if (type == CONNECTION_REQUEST) {
             clientNonce = fragment.substr(3, 8);
             replyPlain(CONNECTION_INFO, std::string(1, fragment[2]) + lockNonce + std::string("\x00\x01\x02", 3));
@@ -117,7 +153,7 @@ private:
         } else if (type == COMMAND) {
             static const uint8_t statusAfterCommand[] = {STATUS_LOCKED, STATUS_UNLOCKED, STATUS_OPEN};
             lockStatus = statusAfterCommand[(uint8_t) plain[0]];
-            replySecure(ANSWER_WITH_SECURITY, std::string(1, '\0'));
+            replySecure(ANSWER_WITH_SECURITY, std::string(8, '\0'));
             replyPlain(STATUS_CHANGED, "");
         }
     }
@@ -137,7 +173,6 @@ private:
     }
 
     void replySecure(uint8_t type, std::string data) {
-        data.resize(8, '\0');
         lockCounter++;
         std::string auth = compute_auth_value(data, type, clientNonce, lockCounter, userKey);
         if (corruptReplyAuth)
@@ -151,7 +186,7 @@ private:
     }
 
     std::string statusPayload() {
-        std::string payload(3, '\0');
+        std::string payload(8 + 15 * (statusReplyFragments - 1), '\0');
         payload[1] = (char) battery;
         payload[2] = (char) lockStatus;
         return payload;
@@ -162,6 +197,8 @@ private:
     BleTransportListener *listener = nullptr;
     bool connected = false;
     std::deque<std::function<void()>> pending;
+    std::deque<std::string> outbox;
+    uint8_t awaitedAck = 0; // status byte of the fragment the lock waits to see acknowledged
     std::string lockNonce = std::string("\xA0\xA1\xA2\xA3\xA4\xA5\xA6\xA7", 8);
     std::string clientNonce;
     uint16_t lockCounter = 0;

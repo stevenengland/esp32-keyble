@@ -130,6 +130,62 @@ void test_reply_with_a_wrong_authentication_value_is_ignored() {
     TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
 }
 
+void test_multi_fragment_reply_is_acknowledged_with_a_well_formed_fragment() {
+    // Given a lock that answers a status request in two fragments and waits for the acknowledgement in between
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.statusReplyFragments = 2;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+
+    // Then the lock received one 16-byte acknowledgement of the first fragment
+    const std::string ackOfFirstFragment("\x80\x00\x81", 3);
+    TEST_ASSERT_EQUAL(1, radio.fragmentAcks.size());
+    TEST_ASSERT_EQUAL(16, radio.fragmentAcks[0].size());
+    TEST_ASSERT_EQUAL_STRING(string_to_hex(ackOfFirstFragment + std::string(13, '\0')).c_str(),
+                             string_to_hex(radio.fragmentAcks[0]).c_str());
+}
+
+void test_multi_fragment_reply_is_assembled_and_reports_the_status() {
+    // Given a lock that answers a status request in two fragments and waits for the acknowledgement in between
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.statusReplyFragments = 2;
+    radio.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+
+    // Then the status from the assembled reply is reported
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+}
+
+void test_three_fragment_reply_is_acknowledged_fragment_by_fragment() {
+    // Given a lock that answers a status request in three fragments and waits for each acknowledgement
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.statusReplyFragments = 3;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When the status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+
+    // Then the first two fragments were acknowledged and the lock status is reported
+    TEST_ASSERT_EQUAL(2, radio.fragmentAcks.size());
+    TEST_ASSERT_EQUAL_HEX8(0x82, (uint8_t) radio.fragmentAcks[0][2]);
+    TEST_ASSERT_EQUAL_HEX8(0x01, (uint8_t) radio.fragmentAcks[1][2]);
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
 void test_disconnect_closes_the_connection() {
     // Given a connected lock that answered a status request
     FakeClock clock;
@@ -204,6 +260,9 @@ int main() {
     RUN_TEST(test_unlock_command_unlocks_the_lock_and_reports_it);
     RUN_TEST(test_open_command_opens_the_lock_and_reports_it);
     RUN_TEST(test_reply_with_a_wrong_authentication_value_is_ignored);
+    RUN_TEST(test_multi_fragment_reply_is_acknowledged_with_a_well_formed_fragment);
+    RUN_TEST(test_multi_fragment_reply_is_assembled_and_reports_the_status);
+    RUN_TEST(test_three_fragment_reply_is_acknowledged_fragment_by_fragment);
     RUN_TEST(test_disconnect_closes_the_connection);
     RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
