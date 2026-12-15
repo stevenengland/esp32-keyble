@@ -197,6 +197,27 @@ void test_three_fragment_reply_is_acknowledged_fragment_by_fragment() {
     TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
 }
 
+void test_multi_fragment_request_is_received_complete_by_the_lock() {
+    // Given a lock that acknowledges each fragment of a request except the last
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    const std::string cardKey = "ffeeddccbbaa99887766554433221100";
+
+    // When the 30-byte pairing request is sent in two fragments
+    keyble.pairingRequest(cardKey);
+    runUntil(keyble, radio, clock, [&] { return radio.receivedMessages.size() >= 2; }, 10000);
+
+    // Then the lock received the complete pairing request after the connection request
+    TEST_ASSERT_EQUAL(2, radio.receivedMessages.size());
+    const std::string &pairing = radio.receivedMessages[1];
+    TEST_ASSERT_EQUAL_HEX8(0x04, (uint8_t) pairing[0]);
+    TEST_ASSERT_EQUAL_HEX8(USER_ID, (uint8_t) pairing[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, (uint8_t) pairing[24]); // security counter, in the second fragment
+    TEST_ASSERT_EQUAL_HEX8(0x01, (uint8_t) pairing[25]);
+    TEST_ASSERT_EQUAL(30, pairing.size());
+}
+
 void test_disconnect_closes_the_connection() {
     // Given a connected lock that answered a status request
     FakeClock clock;
@@ -413,6 +434,7 @@ int main() {
     RUN_TEST(test_multi_fragment_reply_is_acknowledged_with_a_well_formed_fragment);
     RUN_TEST(test_multi_fragment_reply_is_assembled_and_reports_the_status);
     RUN_TEST(test_three_fragment_reply_is_acknowledged_fragment_by_fragment);
+    RUN_TEST(test_multi_fragment_request_is_received_complete_by_the_lock);
     RUN_TEST(test_disconnect_closes_the_connection);
     RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);

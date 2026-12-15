@@ -19,6 +19,8 @@
 // deliver them; deliverEvents() hands them to the listener. A message longer
 // than one 16-byte fragment is sent fragment by fragment: like the real lock,
 // it holds back the next fragment until the client acknowledged the last one.
+// The lock does the same for what it receives: it acknowledges every fragment
+// of a multi-fragment message but the last and reassembles the message.
 // A scan ends after its duration of the given clock's time (without a clock it
 // never ends).
 class FakeSmartLock : public BleTransport {
@@ -53,6 +55,9 @@ public:
     // --- what the client did
     std::vector<std::string> received;
     std::vector<std::string> fragmentAcks;
+    // Complete messages the client sent (type byte first), reassembled from their fragments.
+    // The padding of the last fragment is kept.
+    std::vector<std::string> receivedMessages;
     int scans = 0;
     int connectAttempts = 0;
     int channelAttempts = 0;
@@ -120,6 +125,7 @@ private:
     static constexpr uint8_t FRAGMENT_ACK = 0x00;
     static constexpr uint8_t CONNECTION_REQUEST = 0x02;
     static constexpr uint8_t CONNECTION_INFO = 0x03;
+    static constexpr uint8_t PAIRING_REQUEST = 0x04;
     static constexpr uint8_t STATUS_CHANGED = 0x05;
     static constexpr uint8_t ANSWER_WITH_SECURITY = 0x81;
     static constexpr uint8_t STATUS_REQUEST = 0x82;
@@ -161,18 +167,37 @@ private:
     }
 
     void respondTo(const std::string &fragment) {
-        uint8_t type = fragment[1];
-        if (type == FRAGMENT_ACK) {
+        bool singleFragment = (uint8_t) fragment[0] == 0x80;
+        if (singleFragment && fragment[1] == FRAGMENT_ACK) {
             acknowledge(fragment);
             return;
         }
-        if (type == CONNECTION_REQUEST) {
-            clientNonce = fragment.substr(3, 8);
-            replyPlain(CONNECTION_INFO, std::string(1, fragment[2]) + lockNonce + std::string("\x00\x01\x02", 3));
+        bool firstFragment = (fragment[0] & 0x80) != 0;
+        if (firstFragment)
+            incoming.clear();
+        incoming += fragment.substr(1);
+        bool lastFragment = (fragment[0] & 0x7F) == 0;
+        if (!lastFragment) {
+            replyPlain(FRAGMENT_ACK, std::string(1, fragment[0]));
             return;
         }
+        std::string message;
+        message.swap(incoming);
+        receivedMessages.push_back(message);
+        respondToMessage(message);
+    }
+
+    void respondToMessage(const std::string &message) {
+        uint8_t type = message[0];
+        if (type == CONNECTION_REQUEST) {
+            clientNonce = message.substr(2, 8);
+            replyPlain(CONNECTION_INFO, std::string(1, message[1]) + lockNonce + std::string("\x00\x01\x02", 3));
+            return;
+        }
+        if (type == PAIRING_REQUEST)
+            return; // the lock's answer to pairing is not modelled
         std::string plain;
-        if (!openSecure(fragment.substr(1), plain))
+        if (!openSecure(message, plain))
             return;
         if (type == STATUS_REQUEST) {
             replySecure(STATUS_INFO, statusPayload());
@@ -227,6 +252,7 @@ private:
     bool connected = false;
     std::deque<std::function<void()>> pending;
     std::deque<std::string> outbox;
+    std::string incoming; // payload of the fragments of the client's message received so far
     uint8_t awaitedAck = 0; // status byte of the fragment the lock waits to see acknowledged
     std::string lockNonce = std::string("\xA0\xA1\xA2\xA3\xA4\xA5\xA6\xA7", 8);
     std::string clientNonce;
