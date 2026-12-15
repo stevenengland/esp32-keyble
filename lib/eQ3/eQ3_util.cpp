@@ -66,7 +66,7 @@ string compute_nonce(char msg_type_id, string session_open_nonce, uint16_t secur
 // --[generic_ceil]-------------------------------------------------------------
 // -----------------------------------------------------------------------------
 int generic_ceil(int value, int step, int minimum) {
-    return (int) ((std::ceil((value - minimum) / step) * step) + minimum);
+    return (int) ((std::ceil((double) (value - minimum) / step) * step) + minimum);
 }
 
 // -----------------------------------------------------------------------------

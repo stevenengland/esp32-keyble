@@ -68,6 +68,35 @@ void test_auth_value_matches_the_reference_across_two_blocks() {
     TEST_ASSERT_EQUAL_STRING("C3B73401", string_to_hex(auth).c_str());
 }
 
+// generic_ceil pads secure payloads: the lock expects lengths 8, 23, 38, ...
+// Expected values are keyble.js' generic_ceil, which divides as floating point.
+void test_generic_ceil_pads_secure_payloads_to_the_next_lock_length() {
+    // When payload lengths around each padding boundary are rounded with the secure message parameters
+    // Then they land on 8, 23, 38, ... like the reference
+    TEST_ASSERT_EQUAL(8, generic_ceil(1, 15, 8));
+    TEST_ASSERT_EQUAL(8, generic_ceil(8, 15, 8));
+    TEST_ASSERT_EQUAL(23, generic_ceil(9, 15, 8));
+    TEST_ASSERT_EQUAL(23, generic_ceil(22, 15, 8));
+    TEST_ASSERT_EQUAL(23, generic_ceil(23, 15, 8));
+    TEST_ASSERT_EQUAL(38, generic_ceil(24, 15, 8));
+}
+
+void test_generic_ceil_rounds_up_to_the_next_step_from_zero() {
+    // When lengths are rounded to a 16-byte step with minimum 0
+    // Then they land on multiples of 16 like the reference
+    TEST_ASSERT_EQUAL(0, generic_ceil(0, 16, 0));
+    TEST_ASSERT_EQUAL(16, generic_ceil(1, 16, 0));
+    TEST_ASSERT_EQUAL(16, generic_ceil(16, 16, 0));
+    TEST_ASSERT_EQUAL(32, generic_ceil(17, 16, 0));
+}
+
+void test_generic_ceil_never_returns_less_than_the_minimum() {
+    // When the value is below the minimum, the reference's Math.ceil(-0.47) is -0
+    // Then the result is the minimum
+    TEST_ASSERT_EQUAL(8, generic_ceil(0, 15, 8));
+    TEST_ASSERT_EQUAL(8, generic_ceil(7, 15, 8));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_aes_encrypts_the_fips_197_example_block);
@@ -75,5 +104,8 @@ int main() {
     RUN_TEST(test_crypt_data_matches_the_reference_across_two_blocks);
     RUN_TEST(test_auth_value_matches_the_reference_for_one_block);
     RUN_TEST(test_auth_value_matches_the_reference_across_two_blocks);
+    RUN_TEST(test_generic_ceil_pads_secure_payloads_to_the_next_lock_length);
+    RUN_TEST(test_generic_ceil_rounds_up_to_the_next_step_from_zero);
+    RUN_TEST(test_generic_ceil_never_returns_less_than_the_minimum);
     return UNITY_END();
 }
