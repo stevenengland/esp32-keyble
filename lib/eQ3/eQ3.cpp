@@ -287,12 +287,8 @@ void eQ3::onNotify(const std::string &data) {
         }
 
         switch (msgtype) {
-            case 0: {
-                // fragment ack, remove first
-                if (!sendQueue.empty())
-                    sendQueue.pop();
+            case 0: // fragment ack: the fragment it acknowledges was removed above
                 return;
-            }
 
             case 0x81: // answer with security
                 // TODO call callback to user that pairing succeeded
