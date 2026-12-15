@@ -63,6 +63,8 @@ private:
     bool bleStackUnusable = false;
     uint32_t starttime = 0;
     int status = 0;
+    // What the lock reported when the last command finished; publishState publishes it.
+    LockReport finishedReport;
 };
 
 #endif // BRIDGE_H

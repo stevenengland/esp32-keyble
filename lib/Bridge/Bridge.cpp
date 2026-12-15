@@ -163,7 +163,7 @@ void Bridge::publish(const std::string &topicSuffix, const std::string &message)
 
 void Bridge::publishState() {
     statusUpdated = false;
-    LockReport report = keyble.report();
+    const LockReport &report = finishedReport;
     status = report.status;
     publish(MQTT_PUB, lockStatusName(status));
 
@@ -400,7 +400,8 @@ void Bridge::finishCommandWhenAnswered() {
     bool timeout = (clock.millis() - starttime > LOCK_TIMEOUT * 2000 + 1000);
     bool finished = false;
 
-    int lockStatus = keyble.report().status;
+    LockReport report = keyble.report();
+    int lockStatus = report.status;
 
     if ((lockStatus != LOCK_STATUS_AWAITING_ANSWER) || timeout) {
         if (lockStatus == MOVING) {
@@ -413,7 +414,7 @@ void Bridge::finishCommandWhenAnswered() {
             }
         } else if (lockStatus == LOCK_STATUS_AWAITING_ANSWER) {
             if (timeout) {
-                keyble.markAnswerTimedOut();
+                report = keyble.markAnswerTimedOut(report);
                 finished = true;
                 Log::line("# BLE: !!! Lockstatus -1 - timeout !!!");
             }
@@ -423,6 +424,7 @@ void Bridge::finishCommandWhenAnswered() {
 
         if (finished) {
             Log::line("# BLE: Done!");
+            finishedReport = report;
             // Also when the lock never answered: no disconnect event will arrive then.
             keyble.endSession();
             clock.delay(100);

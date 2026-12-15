@@ -175,14 +175,16 @@ void eQ3::markAwaitingAnswer() {
     lastReport.status = LOCK_STATUS_AWAITING_ANSWER;
 }
 
-void eQ3::markAnswerTimedOut() {
+LockReport eQ3::markAnswerTimedOut(LockReport inHand) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
         Log::line("# Mutex timeout: request not marked as timed out");
-        return;
+        inHand.status = LOCK_STATUS_TIMED_OUT;
+        return inHand;
     }
     if (lastReport.status == LOCK_STATUS_AWAITING_ANSWER)
         lastReport.status = LOCK_STATUS_TIMED_OUT;
+    return lastReport;
 }
 
 // -----------------------------------------------------------------------------

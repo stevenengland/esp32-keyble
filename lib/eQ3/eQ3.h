@@ -96,8 +96,10 @@ public:
     LockReport report();
     // Call before sending a request: the status of an earlier request must not pass for its answer.
     void markAwaitingAnswer();
-    // Gives up waiting for the answer. An answer that arrived meanwhile is kept.
-    void markAnswerTimedOut();
+    // Gives up waiting for the answer and returns the outcome, taken in the same mutex hold:
+    // an answer that arrived meanwhile is kept and returned instead of the timeout. If the
+    // mutex cannot be had, the outcome is `inHand` (the caller's last snapshot) as timed out.
+    LockReport markAnswerTimedOut(LockReport inHand);
     // Advances the connection state machine; the board calls it from a worker task.
     bool poll();
 

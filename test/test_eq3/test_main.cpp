@@ -140,9 +140,10 @@ void test_giving_up_on_an_unanswered_request_reports_a_timeout() {
     keyble.markAwaitingAnswer();
 
     // When the caller gives up waiting
-    keyble.markAnswerTimedOut();
+    LockReport outcome = keyble.markAnswerTimedOut(keyble.report());
 
-    // Then the report says so
+    // Then the outcome and the later reports say so
+    TEST_ASSERT_EQUAL(LOCK_STATUS_TIMED_OUT, outcome.status);
     TEST_ASSERT_EQUAL(LOCK_STATUS_TIMED_OUT, keyble.report().status);
 }
 
@@ -155,10 +156,11 @@ void test_giving_up_does_not_overwrite_an_answer_that_has_arrived() {
     keyble.updateInfo();
     runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
-    // When the caller gives up waiting after all
-    keyble.markAnswerTimedOut();
+    // When the caller gives up waiting after all, with a snapshot from before the answer
+    LockReport outcome = keyble.markAnswerTimedOut(LockReport());
 
-    // Then the lock's answer stays
+    // Then the outcome is the lock's answer, which stays
+    TEST_ASSERT_EQUAL(LOCKED, outcome.status);
     TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
