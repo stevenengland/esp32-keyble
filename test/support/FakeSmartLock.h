@@ -33,6 +33,7 @@ public:
     uint8_t lockStatus = STATUS_LOCKED;
     uint8_t battery = BATTERY_OK;
     bool corruptReplyAuth = false;
+    int writesToLose = 0; // the next N writes are recorded but never reach the lock
 
     // --- what the client did
     std::vector<std::string> received;
@@ -69,6 +70,10 @@ public:
 
     void write(const std::string &fragment) override {
         received.push_back(fragment);
+        if (writesToLose > 0) {
+            writesToLose--;
+            return;
+        }
         respondTo(fragment);
     }
 
