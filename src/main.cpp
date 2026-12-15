@@ -8,6 +8,7 @@
 #include <BLEDevice.h>
 #include "secrets.h"
 #include <esp_task_wdt.h>
+#include <esp_system.h>
 #include "Bridge.h"
 #include "Esp32BleTransport.h"
 #include "Log.h"
@@ -95,6 +96,34 @@ public:
   void restart() override { ESP.restart(); }
   void feedWatchdog() override { esp_task_wdt_reset(); }
   void yield() override { ::yield(); }
+  std::string resetReason() override
+  {
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_POWERON:
+      return "power-on";
+    case ESP_RST_EXT:
+      return "external pin reset";
+    case ESP_RST_SW:
+      return "software restart";
+    case ESP_RST_PANIC:
+      return "panic (crash)";
+    case ESP_RST_INT_WDT:
+      return "interrupt watchdog";
+    case ESP_RST_TASK_WDT:
+      return "task watchdog";
+    case ESP_RST_WDT:
+      return "other watchdog";
+    case ESP_RST_DEEPSLEEP:
+      return "wake from deep sleep";
+    case ESP_RST_BROWNOUT:
+      return "brownout";
+    case ESP_RST_SDIO:
+      return "SDIO reset";
+    default:
+      return "unknown";
+    }
+  }
 };
 
 // ---[Variables]---------------------------------------------------------------

@@ -8,6 +8,11 @@ const std::string MQTT_PUB2 = "/task";
 const std::string MQTT_PUB3 = "/battery";
 const std::string MQTT_PUB4 = "/rssi";
 
+// The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
+const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
+const int WIFI_MAX_CHECKS = 100;
+const uint32_t MQTT_RETRY_INTERVAL_MS = 5000;
+
 std::string lockStatusName(int status) {
     if (status == 1)
         return "moving";
@@ -26,6 +31,12 @@ std::string lockStatusName(int status) {
 Bridge::Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, BleRadio &bleRadio,
                Board &board, Clock &clock, eQ3 &keyble)
     : config(config), wifi(wifi), mqtt(mqtt), bleRadio(bleRadio), board(board), clock(clock), keyble(keyble) {}
+
+// A wait that keeps the task watchdog fed, so only a stuck bridge trips it.
+void Bridge::pause(uint32_t ms) {
+    clock.delay(ms);
+    board.feedWatchdog();
+}
 
 // ---[LED Stuff]------------------------------------------------------------
 void Bridge::allLedsOff() {
@@ -114,6 +125,7 @@ void Bridge::setupMqtt() {
             Log::line("# MQTT: Subscribed to topic: " + topic);
         } else {
             Log::line("# MQTT: !!! error, rc=" + Log::decimal(mqtt.state()));
+            pause(MQTT_RETRY_INTERVAL_MS);
         }
     }
 }
@@ -139,10 +151,10 @@ void Bridge::setupWifi() {
     if (wifi.isConnected()) {
         Log::line("# WiFi: Connected to SSiD: " + wifi.ssid());
     }
-    int maxWait = 100;
+    int maxWait = WIFI_MAX_CHECKS;
     while (!wifi.isConnected()) {
         Log::line("# WiFi: Checking SSiD: " + wifi.ssid());
-        clock.delay(500);
+        pause(WIFI_CHECK_INTERVAL_MS);
 
         if (maxWait <= 0)
             board.restart();
@@ -156,6 +168,7 @@ void Bridge::setupWifi() {
 // ---[Setup]-------------------------------------------------------------------
 void Bridge::begin() {
     Log::line("---Starting up...---");
+    Log::line("# Boot: Reset reason: " + board.resetReason());
     setupWifi();
     setupMqtt();
 
@@ -290,7 +303,7 @@ void Bridge::finishCommandWhenAnswered() {
             Log::line("# BLE: Done!");
             do {
                 keyble.disconnect();
-                clock.delay(100);
+                pause(100);
             } while (keyble.state.connectionState != DISCONNECTED && !timeout);
 
             clock.delay(100);
