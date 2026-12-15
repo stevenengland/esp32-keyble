@@ -261,8 +261,10 @@ std::string eQ3Message::PairingRequestMessage::encode(ClientState *state) {
 // --[FragmentAckMessage]-------------------------------------------------------
 // -----------------------------------------------------------------------------
 eQ3Message::FragmentAckMessage::FragmentAckMessage(char fragment_id) {
-    std::stringstream ss;
-    ss << id;
-    ss << fragment_id;
-    data = ss.str();
+    const char first_and_last_fragment = '\x80';
+    const char fragment_ack_id = 0x00;
+    data.append(1, first_and_last_fragment);
+    data.append(1, fragment_ack_id);
+    data.append(1, fragment_id);
+    data.resize(16, 0);
 }

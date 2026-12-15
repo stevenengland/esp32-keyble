@@ -46,6 +46,7 @@ void eQ3::onDisconnected() {
     state.connectionState = DISCONNECTED;
     recvFragments.clear();
     sendQueue = std::queue<eQ3Message::MessageFragment>(); // clear queue
+    ackQueue = std::queue<eQ3Message::MessageFragment>();
     queue.clear();
 }
 
@@ -72,6 +73,7 @@ bool eQ3::poll() {
                 pendingStep();
             }
         } else {
+            sendPendingAcks();
             sendNextFragment();
             lastActivity = nowSeconds();
         }
@@ -306,8 +308,7 @@ void eQ3::onNotify(const std::string &data) {
     } else {
         // create ack
         Log::line("# send Ack ");
-        eQ3Message::FragmentAckMessage ack(frag.getStatusByte());
-        sendQueue.push(ack);
+        ackQueue.push(eQ3Message::FragmentAckMessage(frag.getStatusByte()));
     }
     mutex.give();
 }
@@ -381,6 +382,14 @@ void eQ3::sendNextFragment() {
     Log::line("# Sending actual fragment: " + string_to_hex(data));
     assert(data.length() == 16);
     transport.write(data);
+}
+
+void eQ3::sendPendingAcks() {
+    while (!ackQueue.empty()) {
+        Log::line("# Sending fragment ack: " + string_to_hex(ackQueue.front().data));
+        transport.write(ackQueue.front().data);
+        ackQueue.pop();
+    }
 }
 
 void eQ3::sendCommand(CommandType command) {

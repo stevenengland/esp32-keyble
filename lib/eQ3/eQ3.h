@@ -24,6 +24,7 @@ class eQ3 : public BleTransportListener {
     std::map<ConnectionState,std::function<void(void)>> queue;
 
     void sendNextFragment();
+    void sendPendingAcks();
     void exchangeNonces();
     // Takes shared ownership: a message waiting for a connection state is held by the
     // queued step (std::function needs a copyable callable) and destroyed with it.
@@ -32,6 +33,8 @@ class eQ3 : public BleTransportListener {
     time_t nowSeconds();
 
     std::queue<eQ3Message::MessageFragment> sendQueue;
+    // Acks must not wait behind the unanswered request at the front of sendQueue.
+    std::queue<eQ3Message::MessageFragment> ackQueue;
     std::vector<eQ3Message::MessageFragment> recvFragments;
 
     string address;

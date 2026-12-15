@@ -97,9 +97,9 @@ public:
         std::string encode(ClientState *state) override;
     };
 
+    // The complete 16-byte fragment that acknowledges the fragment with the given status byte.
     class FragmentAckMessage : public MessageFragment {
     public:
-        char id;
         FragmentAckMessage(char fragment_id);
     };
 };
