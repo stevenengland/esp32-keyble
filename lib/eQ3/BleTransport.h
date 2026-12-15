@@ -9,6 +9,9 @@ class BleTransportListener {
 public:
     virtual ~BleTransportListener() = default;
     virtual void onDeviceFound(const std::string &address, int rssi) = 0;
+    // A scan ran to its end (duration over). devicesSeen counts the distinct
+    // devices heard during it. Not required after stopScan().
+    virtual void onScanComplete(int devicesSeen) = 0;
     virtual void onConnected() = 0;
     virtual void onDisconnected() = 0;
     virtual void onNotify(const std::string &data) = 0;
