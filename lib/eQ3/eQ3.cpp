@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 #include <ctime>
@@ -108,7 +109,7 @@ void eQ3::exchangeNonces() {
     state.local_session_nonce.clear();
     for (int i = 0; i < 8; i++)
         state.local_session_nonce.append(1, random());
-    auto *msg = new eQ3Message::Connection_Request_Message;
+    auto msg = std::make_shared<eQ3Message::Connection_Request_Message>();
     Log::line("# Nonce exchange");
     sendMessage(msg);
 }
@@ -132,7 +133,7 @@ void eQ3::disconnect() {
 // -----------------------------------------------------------------------------
 // --[sendMessage]--------------------------------------------------------------
 // -----------------------------------------------------------------------------
-bool eQ3::sendMessage(eQ3Message::Message *msg) {
+bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
     std::string data;
     if (msg->isSecure()) {
         if (state.connectionState < NONCES_EXCHANGED) {
@@ -182,7 +183,6 @@ bool eQ3::sendMessage(eQ3Message::Message *msg) {
         sendQueue.push(frag);
     }
     Log::line("# sendMessage end.");
-    free(msg);
     return true;
 }
 
@@ -256,7 +256,7 @@ void eQ3::onNotify(const std::string &data) {
                 // status changed notification
                 Log::line("# Status changed notification");
                 // TODO request status
-                auto * message = new eQ3Message::StatusRequestMessage;
+                auto message = std::make_shared<eQ3Message::StatusRequestMessage>();
                 sendMessage(message);
                 break;
             }
@@ -328,7 +328,7 @@ void eQ3::pairingRequest(std::string cardkey) {
         mutex.give();
         return;
     }
-    auto *message = new eQ3Message::PairingRequestMessage();
+    auto message = std::make_shared<eQ3Message::PairingRequestMessage>();
     //return concatenated_array([data.user_id], padded_array(data.encrypted_pair_key, 22, 0), integer_to_byte_array(data.security_counter, 2), data.authentication_value);
     message->data.append(1, state.user_id);
     Log::line("#Message id: " + Log::decimal((int) message->id));
@@ -382,7 +382,7 @@ void eQ3::sendNextFragment() {
 void eQ3::sendCommand(CommandType command) {
     mutex.take(SEMAPHORE_WAIT_TIME_MS);
     Log::line("# Getting Semaphore for sendcommand");
-    auto msg = new eQ3Message::CommandMessage(command);
+    auto msg = std::make_shared<eQ3Message::CommandMessage>(command);
     sendMessage(msg);
     Log::line("# Semaphore handover");
     mutex.give();
@@ -402,7 +402,7 @@ void eQ3::open() {
 
 void eQ3::updateInfo() {
     mutex.take(SEMAPHORE_WAIT_TIME_MS);
-    auto * message = new eQ3Message::StatusRequestMessage;
+    auto message = std::make_shared<eQ3Message::StatusRequestMessage>();
     sendMessage(message);
     mutex.give();
 }

@@ -5,6 +5,7 @@
 #include <ctime>
 #include <functional>
 #include <map>
+#include <memory>
 #include <queue>
 #include <string>
 #include <vector>
@@ -24,7 +25,9 @@ class eQ3 : public BleTransportListener {
 
     void sendNextFragment();
     void exchangeNonces();
-    bool sendMessage(eQ3Message::Message *msg);
+    // Takes shared ownership: a message waiting for a connection state is held by the
+    // queued step (std::function needs a copyable callable) and destroyed with it.
+    bool sendMessage(std::shared_ptr<eQ3Message::Message> msg);
     void sendCommand(CommandType command);
     time_t nowSeconds();
 
