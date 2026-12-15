@@ -8,6 +8,8 @@ using std::string;
 
 class eQ3Message {
 public:
+    static const char FRAGMENT_ACK = 0x00;
+
     class MessageFragment {
     public:
         std::string data;
@@ -20,6 +22,9 @@ public:
         std::string getData();
         time_t timeSent;
         bool sent = false;
+        // The type of the lock's message that completes this queued fragment: FRAGMENT_ACK
+        // for a fragment with more behind it, the answer to the request for its last one.
+        char awaitedType = FRAGMENT_ACK;
     };
 
     class Message {
@@ -32,6 +37,8 @@ public:
         bool isSecure();
         static bool isTypeSecure(char type);
         virtual void decode();
+        // The type of the lock's message that answers this request.
+        virtual char answerType() const;
     };
 
     class Connection_Info_Message : public Message {
@@ -59,6 +66,7 @@ public:
     public:
         StatusRequestMessage();
         std::string encode(ClientState *state) override;
+        char answerType() const override;
     };
 
     class Connection_Close_Message : public Message {
@@ -70,6 +78,7 @@ public:
     public:
         Connection_Request_Message();
         std::string encode(ClientState *state) override;
+        char answerType() const override;
     };
 
     class CommandMessage : public Message {
@@ -77,6 +86,7 @@ public:
         char command;
         CommandMessage(char command);
         std::string encode(ClientState *state) override;
+        char answerType() const override;
     };
 
     class AnswerWithoutSecurityMessage : public Message {
@@ -95,6 +105,7 @@ public:
     public:
         PairingRequestMessage();
         std::string encode(ClientState *state) override;
+        char answerType() const override;
     };
 
     // The complete 16-byte fragment that acknowledges the fragment with the given status byte.

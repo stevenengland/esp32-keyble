@@ -227,6 +227,7 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
     for (int i = 0; i < chunks; i++) {
         eQ3Message::MessageFragment frag;
         frag.data.append(1, (i ? 0 : 0x80) + (chunks - 1 - i)); // fragment status byte
+        frag.awaitedType = (i == chunks - 1) ? msg->answerType() : eQ3Message::FRAGMENT_ACK;
         frag.data.append(data.substr(i * 15, 15));
         if (frag.data.length() < 16)
             frag.data.append(16 - (frag.data.length() % 16), 0);  // padding
@@ -251,8 +252,6 @@ void eQ3::onNotify(const std::string &data) {
     recvFragments.push_back(frag);
     Log::line("# Fragment Data: " + string_to_hex(frag.data));
     if (frag.isLast()) {
-        if (!sendQueue.empty())
-            sendQueue.pop();
         // concat message
         std::stringstream ss;
         auto msgtype = recvFragments.front().getType();
@@ -285,8 +284,10 @@ void eQ3::onNotify(const std::string &data) {
             Log::line("# Decrypted: " + string_to_hex(msgdata));
         }
 
+        releaseAnsweredFragment(msgtype, msgdata);
+
         switch (msgtype) {
-            case 0: // fragment ack: the fragment it acknowledges was removed above
+            case eQ3Message::FRAGMENT_ACK: // the fragment it acknowledges was released above
                 return;
 
             case 0x81: // answer with security
@@ -352,6 +353,18 @@ void eQ3::onNotify(const std::string &data) {
         Log::line("# send Ack ");
         ackQueue.push(eQ3Message::FragmentAckMessage(frag.getStatusByte()));
     }
+}
+
+// A queued fragment leaves the queue only when the lock sends what it waits for: the ack of
+// exactly that fragment, or the answer to its request. Other messages, such as the unsolicited
+// status change, are events and leave it queued (to be written again if the answer got lost).
+// The caller holds the mutex.
+void eQ3::releaseAnsweredFragment(char receivedType, const std::string &receivedData) {
+    if (sendQueue.empty() || sendQueue.front().awaitedType != receivedType)
+        return;
+    bool isAckOfOtherFragment = receivedType == eQ3Message::FRAGMENT_ACK && receivedData[1] != sendQueue.front().data[0];
+    if (!isAckOfOtherFragment)
+        sendQueue.pop();
 }
 
 // -----------------------------------------------------------------------------

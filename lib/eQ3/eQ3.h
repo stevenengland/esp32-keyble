@@ -26,6 +26,7 @@ class eQ3 : public BleTransportListener {
 
     void sendNextFragment();
     void sendPendingAcks();
+    void releaseAnsweredFragment(char receivedType, const std::string &receivedData);
     void exchangeNonces();
     // Takes shared ownership: a message waiting for a connection state is held by the
     // queued step (std::function needs a copyable callable) and destroyed with it.

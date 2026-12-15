@@ -423,6 +423,63 @@ void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
     TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
 }
 
+namespace {
+int timesWritten(const FakeSmartLock &radio, const std::string &fragment) {
+    int times = 0;
+    for (const std::string &written : radio.received)
+        if (written == fragment)
+            times++;
+    return times;
+}
+
+// The fragment of the first status request (0x82) the lock received; empty if none yet.
+std::string firstStatusRequestFragment(const FakeSmartLock &radio) {
+    for (const std::string &written : radio.received)
+        if ((uint8_t) written[1] == 0x82)
+            return written;
+    return "";
+}
+} // namespace
+
+void test_unsolicited_status_change_does_not_drop_the_unanswered_status_request() {
+    // Given a lock that loses its answer to the first status request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.statusInfoAnswersToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
+
+    // When the lock announces a status change on its own while the request is unanswered
+    radio.announceStatusChange();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+
+    // Then the request was not dropped: it is written again and its answer reports the status
+    TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
+void test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows() {
+    // Given a lock that loses its answer to the first status request, which the
+    // status change after a command triggers
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.statusInfoAnswersToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.unlock();
+    runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
+
+    // When the lock announces another status change while that status request is unanswered
+    radio.announceStatusChange();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+
+    // Then the status request was not dropped: it is written again and its answer reports the new state
+    TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -447,5 +504,7 @@ int main() {
     RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
     RUN_TEST(test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock);
     RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
+    RUN_TEST(test_unsolicited_status_change_does_not_drop_the_unanswered_status_request);
+    RUN_TEST(test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows);
     return UNITY_END();
 }
