@@ -156,7 +156,7 @@ void lockWorkerTask(void *params)
 {
   auto *lock = (eQ3 *)params;
   while (lock->poll())
-    yield();
+    vTaskDelay(1); // one tick: lets the idle task run, adds about a millisecond of latency
 }
 
 // ---[Setup]-------------------------------------------------------------------
