@@ -1,5 +1,6 @@
 #include "Esp32BleTransport.h"
 #include "eQ3.h"
+#include "Log.h"
 
 namespace {
 BleTransportListener *notifyListener = nullptr;
@@ -34,17 +35,37 @@ bool Esp32BleTransport::connect(const std::string &address) {
 }
 
 void Esp32BleTransport::openLockChannel() {
+    // The library returns nullptr (never throws) for a service or characteristic the lock did not report.
     BLERemoteService *comm = bleClient->getService(BLEUUID(BLE_UUID_SERVICE));
+    if (comm == nullptr) {
+        abandonLockChannel("lock service not found");
+        return;
+    }
     sendChar = comm->getCharacteristic(BLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
     recvChar = comm->getCharacteristic(BLEUUID(BLE_UUID_READ));  // read buffer characteristic
+    if (sendChar == nullptr || recvChar == nullptr) {
+        abandonLockChannel("lock characteristics not found");
+        return;
+    }
     recvChar->registerForNotify(&Esp32BleTransport::onNotifyFromLibrary);
 }
 
 void Esp32BleTransport::write(const std::string &fragment) {
-    sendChar->writeValue((uint8_t *) (fragment.c_str()), 16, true);
+    BLERemoteCharacteristic *target = sendChar; // onDisconnect may clear sendChar on the BLE task
+    if (target == nullptr) {
+        Log::line("# BLE: write dropped, lock channel is not open");
+        return;
+    }
+    target->writeValue((uint8_t *) (fragment.c_str()), 16, true);
 }
 
 void Esp32BleTransport::disconnect() {
+    bleClient->disconnect();
+}
+
+void Esp32BleTransport::abandonLockChannel(const char *reason) {
+    sendChar = recvChar = nullptr;
+    Log::line(std::string("# BLE: ") + reason + ", disconnecting");
     bleClient->disconnect();
 }
 

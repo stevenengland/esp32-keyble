@@ -4,7 +4,7 @@
 #include <BLEDevice.h>
 #include "BleTransport.h"
 
-// BleTransport on the ESP32 BLE Arduino library. Only one instance may exist:
+// BleTransport on the Arduino core's BLE library (libraries/BLE). Only one instance may exist:
 // the library's notify callback is a plain function.
 class Esp32BleTransport : public BleTransport,
                           public BLEAdvertisedDeviceCallbacks,
@@ -25,6 +25,7 @@ public:
     void onDisconnect(BLEClient *client) override;
 
 private:
+    void abandonLockChannel(const char *reason);
     static void onNotifyFromLibrary(BLERemoteCharacteristic *characteristic, uint8_t *data, size_t length, bool isNotify);
 
     BleTransportListener *listener = nullptr;
