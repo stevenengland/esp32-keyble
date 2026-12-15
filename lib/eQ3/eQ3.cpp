@@ -202,7 +202,6 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
         int pad_to = generic_ceil(padded_data.length(), 15, 8);
         if (pad_to > padded_data.length())
             padded_data.append(pad_to - padded_data.length(), 0);
-        crypt_data(padded_data, msg->id, state.remote_session_nonce, state.local_security_counter, state.user_key);
         data.append(1, msg->id);
         data.append(crypt_data(padded_data, msg->id, state.remote_session_nonce, state.local_security_counter, state.user_key));
         data.append(1, (char) (state.local_security_counter >> 8));
