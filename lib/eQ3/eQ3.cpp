@@ -35,22 +35,38 @@ time_t eQ3::nowSeconds() {
 }
 
 // -----------------------------------------------------------------------------
-// --[inbox]--------------------------------------------------------------------
+// --[hand-over]----------------------------------------------------------------
 // -----------------------------------------------------------------------------
 // Everything that changes the connection state happens on the worker task, inside
-// poll(). Other tasks (the BLE stack's, the Arduino loop) only hand work over
-// through this inbox; the mutex is held just to append or to take the whole batch,
-// never while talking to the BLE stack.
+// poll(). Other tasks only hand work over:
+// - the BLE stack's task raises events: small plain records in a bounded queue that
+//   never waits and never allocates, because that task must not be held up;
+// - the Arduino loop task posts requests (commands, endSession): closures in an inbox
+//   behind a mutex that is only held to append or to take the whole batch.
+// No lock is held while talking to the BLE stack.
+void eQ3::raise(const BleEvent &event) {
+    if (!events.push(&event))
+        Log::line("# BLE event queue full: event dropped");
+}
+
 void eQ3::post(std::function<void()> work) {
     MutexLock lock(inboxMutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: event or request dropped");
+        Log::line("# Mutex timeout: request dropped");
         return;
     }
     inbox.push_back(std::move(work));
+    hasRequests = true;
 }
 
+// Events first: they happened before any request that is still waiting.
 void eQ3::runPostedWork() {
+    BleEvent event;
+    while (events.pop(&event))
+        handle(event);
+
+    if (!hasRequests)
+        return; // keeps the idle worker off the mutex
     std::deque<std::function<void()>> batch;
     {
         MutexLock lock(inboxMutex, SEMAPHORE_WAIT_TIME_MS);
@@ -59,33 +75,74 @@ void eQ3::runPostedWork() {
             return;
         }
         batch.swap(inbox);
+        hasRequests = false;
     }
     for (auto &work : batch)
         work();
 }
 
+void eQ3::handle(const BleEvent &event) {
+    switch (event.type) {
+        case BleEvent::CONNECTED:
+            handleConnected();
+            break;
+        case BleEvent::DISCONNECTED:
+            handleDisconnected();
+            break;
+        case BleEvent::DEVICE_FOUND:
+            handleDeviceFound(event.value);
+            break;
+        case BleEvent::SCAN_COMPLETE:
+            handleScanComplete(event.value);
+            break;
+        case BleEvent::NOTIFY:
+            handleNotify(std::string(event.data, event.length));
+            break;
+    }
+}
+
 // -----------------------------------------------------------------------------
 // --[BleTransportListener]------------------------------------------------------
 // -----------------------------------------------------------------------------
-// Called on the BLE stack's task: hand over, poll() handles it.
+// Called on the BLE stack's task: raise an event, poll() handles it.
 void eQ3::onConnected() {
-    post([this] { handleConnected(); });
+    BleEvent event = {};
+    event.type = BleEvent::CONNECTED;
+    raise(event);
 }
 
 void eQ3::onDisconnected() {
-    post([this] { handleDisconnected(); });
+    BleEvent event = {};
+    event.type = BleEvent::DISCONNECTED;
+    raise(event);
 }
 
 void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
-    post([this, foundAddress, rssi] { handleDeviceFound(foundAddress, rssi); });
+    if (foundAddress != address)
+        return; // every advertisement nearby arrives here; only the lock's matters
+    BleEvent event = {};
+    event.type = BleEvent::DEVICE_FOUND;
+    event.value = rssi;
+    raise(event);
 }
 
 void eQ3::onScanComplete(int devicesSeen) {
-    post([this, devicesSeen] { handleScanComplete(devicesSeen); });
+    BleEvent event = {};
+    event.type = BleEvent::SCAN_COMPLETE;
+    event.value = devicesSeen;
+    raise(event);
 }
 
 void eQ3::onNotify(const std::string &data) {
-    post([this, data] { handleNotify(data); });
+    BleEvent event = {};
+    event.type = BleEvent::NOTIFY;
+    if (data.length() > sizeof(event.data)) {
+        Log::line("# Notification too long, dropped: " + Log::decimal((int) data.length()) + " bytes");
+        return;
+    }
+    event.length = (uint8_t) data.length();
+    data.copy(event.data, data.length());
+    raise(event);
 }
 
 void eQ3::handleConnected() {
@@ -148,10 +205,10 @@ bool eQ3::poll() {
 // -----------------------------------------------------------------------------
 // --[handleDeviceFound]--------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::handleDeviceFound(const std::string &foundAddress, int rssi) {
+void eQ3::handleDeviceFound(int rssi) {
     // Advertisements that arrive after the scan was stopped or the session ended are stale.
-    if (state.connectionState == SCANNING && foundAddress == address) {
-        Log::line("# Found device: " + foundAddress);
+    if (state.connectionState == SCANNING) {
+        Log::line("# Found device: " + address);
         Log::line("# RSSI: " + Log::decimal(rssi));
         _RSSI = rssi;
         transport.stopScan();

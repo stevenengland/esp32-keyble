@@ -499,6 +499,25 @@ void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
     TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
 }
 
+void test_lock_is_found_among_a_crowd_of_other_advertisers() {
+    // Given a lock in range among a hundred other devices that advertise first
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    for (int i = 0; i < 100; i++)
+        radio.otherDevices.push_back("aa:aa:aa:aa:aa:" + Log::decimal(i));
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When a status is requested and the BLE stack reports every advertisement
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 30000);
+
+    // Then the other devices do not crowd out the lock and the request is answered
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(radio.rssi, keyble._RSSI);
+    TEST_ASSERT_EQUAL(1, radio.scans);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -527,5 +546,6 @@ int main() {
     RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
     RUN_TEST(test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock);
     RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
+    RUN_TEST(test_lock_is_found_among_a_crowd_of_other_advertisers);
     return UNITY_END();
 }

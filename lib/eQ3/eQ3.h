@@ -2,6 +2,7 @@
 #define DOOR_OPENER_EQ3_H
 
 #include <cstdint>
+#include <atomic>
 #include <deque>
 #include <ctime>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <vector>
 #include "BleTransport.h"
 #include "Clock.h"
+#include "EventQueue.h"
 #include "Mutex.h"
 #include "Signal.h"
 #include "eQ3_constants.h"
@@ -23,9 +25,9 @@
 #define LOCK_TIMEOUT 35
 
 // Thread model: the lock worker task is the only one that changes the connection state.
-// The BLE stack's task (the BleTransportListener callbacks) and the Arduino loop task
-// (commands, endSession) only hand events and requests over to an inbox that poll()
-// works off, so none of them touches the queues poll() is iterating.
+// The BLE stack's task (the BleTransportListener callbacks) raises events and the Arduino
+// loop task (commands, endSession) posts requests; poll() works both off, so neither
+// touches the queues poll() is iterating. See eQ3.cpp, "hand-over".
 class eQ3 : public BleTransportListener {
     std::map<ConnectionState,std::function<void(void)>> queue;
 
@@ -42,12 +44,23 @@ class eQ3 : public BleTransportListener {
     void connect();
     void startScan();
 
-    // Hand work to the worker task; callable from any task.
+    // What the BLE stack's task reports; a plain record so it can cross tasks without allocating.
+    struct BleEvent {
+        enum Type { CONNECTED, DISCONNECTED, DEVICE_FOUND, SCAN_COMPLETE, NOTIFY } type;
+        int value;       // DEVICE_FOUND: rssi, SCAN_COMPLETE: devices seen
+        uint8_t length;  // NOTIFY: bytes in data
+        char data[20];   // NOTIFY: one fragment (16 bytes) fits
+    };
+    static const size_t EVENT_QUEUE_CAPACITY = 32;
+
+    // Hand work to the worker task; raise() never waits, post() is for the loop task.
+    void raise(const BleEvent &event);
     void post(std::function<void()> work);
     void runPostedWork();
+    void handle(const BleEvent &event);
     void handleConnected();
     void handleDisconnected();
-    void handleDeviceFound(const std::string &address, int rssi);
+    void handleDeviceFound(int rssi);
     void handleScanComplete(int devicesSeen);
     void handleNotify(const std::string &data);
     void handleEndSession();
@@ -68,8 +81,10 @@ class eQ3 : public BleTransportListener {
     bool scanEnded = false;
     int otherDevicesInScan = 0;
 
+    EventQueue events{sizeof(BleEvent), EVENT_QUEUE_CAPACITY};
     Mutex inboxMutex;
     std::deque<std::function<void()>> inbox;
+    std::atomic<bool> hasRequests{false};
     Signal sessionEnded;
     std::function<void(LockStatus)> onStatusChange;
 public:
