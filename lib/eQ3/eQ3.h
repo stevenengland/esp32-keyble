@@ -1,8 +1,8 @@
 #ifndef DOOR_OPENER_EQ3_H
 #define DOOR_OPENER_EQ3_H
 
-#include <atomic>
 #include <cstdint>
+#include <deque>
 #include <ctime>
 #include <functional>
 #include <map>
@@ -13,6 +13,7 @@
 #include "BleTransport.h"
 #include "Clock.h"
 #include "Mutex.h"
+#include "Signal.h"
 #include "eQ3_constants.h"
 #include "eQ3_message.h"
 
@@ -21,6 +22,10 @@
 #define BLE_UUID_READ "359d4820-15db-11e6-82bd-0002a5d5c51b"
 #define LOCK_TIMEOUT 35
 
+// Thread model: the lock worker task is the only one that changes the connection state.
+// The BLE stack's task (the BleTransportListener callbacks) and the Arduino loop task
+// (commands, endSession) only hand events and requests over to an inbox that poll()
+// works off, so none of them touches the queues poll() is iterating.
 class eQ3 : public BleTransportListener {
     std::map<ConnectionState,std::function<void(void)>> queue;
 
@@ -34,7 +39,18 @@ class eQ3 : public BleTransportListener {
     void sendPairingRequest(const std::string &cardkey);
     void resetConnection();
     time_t nowSeconds();
+    void connect();
     void startScan();
+
+    // Hand work to the worker task; callable from any task.
+    void post(std::function<void()> work);
+    void runPostedWork();
+    void handleConnected();
+    void handleDisconnected();
+    void handleDeviceFound(const std::string &address, int rssi);
+    void handleScanComplete(int devicesSeen);
+    void handleNotify(const std::string &data);
+    void handleEndSession();
 
     std::queue<eQ3Message::MessageFragment> sendQueue;
     // Acks must not wait behind the unanswered request at the front of sendQueue.
@@ -49,11 +65,12 @@ class eQ3 : public BleTransportListener {
 
     time_t lastActivity = 0;
 
-    // Set from the BLE stack's task when a scan ran out; poll() reacts to it.
-    std::atomic<bool> scanEnded{false};
-    std::atomic<int> otherDevicesInScan{0};
+    bool scanEnded = false;
+    int otherDevicesInScan = 0;
 
-    Mutex mutex;
+    Mutex inboxMutex;
+    std::deque<std::function<void()>> inbox;
+    Signal sessionEnded;
     std::function<void(LockStatus)> onStatusChange;
 public:
     ClientState state;
@@ -64,16 +81,19 @@ public:
     void unlock();
     void open();
     void pairingRequest(std::string cardkey);
-    void connect();
     void disconnect();
     // Gives up the current session: stops using the BLE stack, forgets pending
     // steps and returns to DISCONNECTED, so the next command starts a fresh scan.
     // Call it when the command is over, whether the lock answered or not.
+    // The worker does the work in its next poll(); on the board this waits (bounded)
+    // until it has, so the caller can power the BLE stack down afterwards.
     void endSession();
     void updateInfo();
     void toggle();
     void setOnStatusChange(std::function<void(LockStatus)> cb);
-    // Advances the connection state machine; the board calls it from a worker task.
+    // Works off the events and requests handed over by other tasks and advances the
+    // connection state machine; the board calls it from a worker task, in a loop.
+    // Commands and BLE callbacks have no effect before the next poll().
     bool poll();
 
     void onDeviceFound(const std::string &address, int rssi) override;

@@ -227,11 +227,86 @@ void test_disconnect_closes_the_connection() {
     keyble.updateInfo();
     runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
 
-    // When the connection is closed
+    // When the connection is closed and the worker runs again
+    keyble.disconnect();
+    radio.deliverEvents();
+    keyble.poll();
+
+    // Then the client is disconnected
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+}
+
+void test_disconnect_reported_by_the_ble_stack_is_only_acted_on_at_the_next_poll() {
+    // Given a connected lock that answered a status request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    ConnectionState before = keyble.state.connectionState;
+
+    // When the BLE stack's task reports the lost link
     keyble.disconnect();
     radio.deliverEvents();
 
-    // Then the client is disconnected
+    // Then the connection state is left to the worker until its next poll
+    TEST_ASSERT_EQUAL(before, keyble.state.connectionState);
+    keyble.poll();
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+}
+
+void test_reply_from_the_lock_is_only_acted_on_at_the_next_poll() {
+    // Given a status request the lock has just answered on the BLE stack's task
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return radio.received.size() >= 2; });
+
+    // When the worker has not polled since
+    // Then the reply is not taken over yet
+    TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
+
+    // And the next poll takes it over
+    keyble.poll();
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
+void test_command_from_the_loop_is_only_acted_on_at_the_next_poll() {
+    // Given an idle client
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the loop task requests the status
+    keyble.updateInfo();
+
+    // Then nothing happens on the loop task, the worker starts the scan on its next poll
+    TEST_ASSERT_EQUAL(0, radio.scans);
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+    keyble.poll();
+    TEST_ASSERT_EQUAL(1, radio.scans);
+    TEST_ASSERT_EQUAL(SCANNING, keyble.state.connectionState);
+}
+
+void test_end_of_session_requested_by_the_loop_takes_effect_at_the_next_poll() {
+    // Given a connected lock that answered a status request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // When the loop task ends the session
+    keyble.endSession();
+
+    // Then the worker closes the link and forgets the session on its next poll
+    TEST_ASSERT_TRUE(radio.isConnected());
+    keyble.poll();
+    TEST_ASSERT_FALSE(radio.isConnected());
     TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
 }
 
@@ -290,6 +365,7 @@ void test_advertisement_arriving_after_the_session_ended_is_ignored() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble.updateInfo();
+    keyble.poll();
     keyble.endSession();
 
     // When the stale advertisement is delivered and the worker keeps polling
@@ -436,6 +512,10 @@ int main() {
     RUN_TEST(test_three_fragment_reply_is_acknowledged_fragment_by_fragment);
     RUN_TEST(test_multi_fragment_request_is_received_complete_by_the_lock);
     RUN_TEST(test_disconnect_closes_the_connection);
+    RUN_TEST(test_disconnect_reported_by_the_ble_stack_is_only_acted_on_at_the_next_poll);
+    RUN_TEST(test_reply_from_the_lock_is_only_acted_on_at_the_next_poll);
+    RUN_TEST(test_command_from_the_loop_is_only_acted_on_at_the_next_poll);
+    RUN_TEST(test_end_of_session_requested_by_the_loop_takes_effect_at_the_next_poll);
     RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
     RUN_TEST(test_fragment_is_written_again_until_the_lock_answers);

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-// Events a BleTransport reports back. Calls may arrive on the BLE stack's task.
+// Events a BleTransport reports back. Calls may arrive on the BLE stack's task and must only hand the event over (see eQ3).
 class BleTransportListener {
 public:
     virtual ~BleTransportListener() = default;

@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <string>
 #include <utility>
@@ -11,6 +12,8 @@
 using namespace std;
 
 #define SEMAPHORE_WAIT_TIME_MS 10000
+// The worker may be inside a blocking connect (5 s timeout) when a session end is requested.
+#define END_SESSION_WAIT_MS 7000
 #define RESEND_AFTER_SECONDS 5
 #define SCAN_SECONDS 25
 
@@ -32,17 +35,65 @@ time_t eQ3::nowSeconds() {
 }
 
 // -----------------------------------------------------------------------------
-// --[onConnected]--------------------------------------------------------------
+// --[inbox]--------------------------------------------------------------------
 // -----------------------------------------------------------------------------
+// Everything that changes the connection state happens on the worker task, inside
+// poll(). Other tasks (the BLE stack's, the Arduino loop) only hand work over
+// through this inbox; the mutex is held just to append or to take the whole batch,
+// never while talking to the BLE stack.
+void eQ3::post(std::function<void()> work) {
+    MutexLock lock(inboxMutex, SEMAPHORE_WAIT_TIME_MS);
+    if (!lock.isHeld()) {
+        Log::line("# Mutex timeout: event or request dropped");
+        return;
+    }
+    inbox.push_back(std::move(work));
+}
+
+void eQ3::runPostedWork() {
+    std::deque<std::function<void()>> batch;
+    {
+        MutexLock lock(inboxMutex, SEMAPHORE_WAIT_TIME_MS);
+        if (!lock.isHeld()) {
+            Log::line("# Mutex timeout: inbox not read");
+            return;
+        }
+        batch.swap(inbox);
+    }
+    for (auto &work : batch)
+        work();
+}
+
+// -----------------------------------------------------------------------------
+// --[BleTransportListener]------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Called on the BLE stack's task: hand over, poll() handles it.
 void eQ3::onConnected() {
+    post([this] { handleConnected(); });
+}
+
+void eQ3::onDisconnected() {
+    post([this] { handleDisconnected(); });
+}
+
+void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
+    post([this, foundAddress, rssi] { handleDeviceFound(foundAddress, rssi); });
+}
+
+void eQ3::onScanComplete(int devicesSeen) {
+    post([this, devicesSeen] { handleScanComplete(devicesSeen); });
+}
+
+void eQ3::onNotify(const std::string &data) {
+    post([this, data] { handleNotify(data); });
+}
+
+void eQ3::handleConnected() {
     Log::line("# Connecting...");
     state.connectionState = CONNECTING;
 }
 
-// -----------------------------------------------------------------------------
-// --[onDisconnected]-----------------------------------------------------------
-// -----------------------------------------------------------------------------
-void eQ3::onDisconnected() {
+void eQ3::handleDisconnected() {
     Log::line("# Disconnected!");
     resetConnection();
 }
@@ -62,44 +113,42 @@ bool eQ3::poll() {
     // end task when disconnected?
     //if (state.connectionState == DISCONNECTED)
     //    return false;
-    if (mutex.take(0)) {
-        if (state.connectionState == SCANNING && scanEnded) {
-            Log::line("# Lock not found, other devices seen: " + Log::decimal(otherDevicesInScan) + " - scanning again");
-            startScan();
-        } else if (state.connectionState == FOUND) {
-            Log::line("# Connecting in tick");
-            transport.connect(address);
-        } else if (state.connectionState == CONNECTING) {
-            Log::line("# Connected in tick");
-            if (transport.openLockChannel()) {
-                lastActivity = nowSeconds();
-                state.connectionState = CONNECTED;
-                auto queueFunc = queue.find(CONNECTED);
-                if (queueFunc != queue.end()) {
-                    auto pendingStep = std::move(queueFunc->second);
-                    queue.erase(queueFunc);
-                    pendingStep();
-                }
-            } else {
-                Log::line("# Lock channel could not be opened, dropping the connection");
-                resetConnection();
-                transport.disconnect();
+    runPostedWork();
+    if (state.connectionState == SCANNING && scanEnded) {
+        Log::line("# Lock not found, other devices seen: " + Log::decimal(otherDevicesInScan) + " - scanning again");
+        startScan();
+    } else if (state.connectionState == FOUND) {
+        Log::line("# Connecting in tick");
+        transport.connect(address);
+    } else if (state.connectionState == CONNECTING) {
+        Log::line("# Connected in tick");
+        if (transport.openLockChannel()) {
+            lastActivity = nowSeconds();
+            state.connectionState = CONNECTED;
+            auto queueFunc = queue.find(CONNECTED);
+            if (queueFunc != queue.end()) {
+                auto pendingStep = std::move(queueFunc->second);
+                queue.erase(queueFunc);
+                pendingStep();
             }
         } else {
-            sendPendingAcks();
-            sendNextFragment();
-            lastActivity = nowSeconds();
+            Log::line("# Lock channel could not be opened, dropping the connection");
+            resetConnection();
+            transport.disconnect();
         }
-        // TODO disconnect if no answer for long time?
-        mutex.give();
+    } else {
+        sendPendingAcks();
+        sendNextFragment();
+        lastActivity = nowSeconds();
     }
+    // TODO disconnect if no answer for long time?
     return true;
 }
 
 // -----------------------------------------------------------------------------
-// --[onDeviceFound]------------------------------------------------------------
+// --[handleDeviceFound]--------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
+void eQ3::handleDeviceFound(const std::string &foundAddress, int rssi) {
     // Advertisements that arrive after the scan was stopped or the session ended are stale.
     if (state.connectionState == SCANNING && foundAddress == address) {
         Log::line("# Found device: " + foundAddress);
@@ -111,9 +160,9 @@ void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
 }
 
 // -----------------------------------------------------------------------------
-// --[onScanComplete]----------------------------------------------------------
+// --[handleScanComplete]------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onScanComplete(int devicesSeen) {
+void eQ3::handleScanComplete(int devicesSeen) {
     if (state.connectionState != SCANNING)
         return; // the lock was found (or the link is up) - nothing is missed
     otherDevicesInScan = devicesSeen;
@@ -124,12 +173,7 @@ void eQ3::onScanComplete(int devicesSeen) {
 // --[setOnStatusChange]--------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: status callback not set");
-        return;
-    }
-    onStatusChange = cb;
+    post([this, cb] { onStatusChange = cb; });
 }
 
 // -----------------------------------------------------------------------------
@@ -169,16 +213,20 @@ void eQ3::disconnect() {
 // --[endSession]---------------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::endSession() {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: session not ended");
-        return;
-    }
+    sessionEnded.wait(0); // a notification left behind by an earlier call that gave up waiting
+    post([this] { handleEndSession(); });
+    // The caller powers the BLE stack down next, so give the worker the time to close the link.
+    if (!sessionEnded.wait(END_SESSION_WAIT_MS))
+        Log::line("# Worker did not end the session in time");
+}
+
+void eQ3::handleEndSession() {
     if (state.connectionState == SCANNING)
         transport.stopScan();
     else if (state.connectionState >= CONNECTING)
         transport.disconnect();
     resetConnection();
+    sessionEnded.notify();
 }
 
 // -----------------------------------------------------------------------------
@@ -237,14 +285,9 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
 }
 
 // -----------------------------------------------------------------------------
-// --[onNotify]-----------------------------------------------------------------
+// --[handleNotify]-------------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onNotify(const std::string &data) {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: notification dropped");
-        return;
-    }
+void eQ3::handleNotify(const std::string &data) {
     eQ3Message::MessageFragment frag;
     lastActivity = nowSeconds();
     frag.data = data;
@@ -358,15 +401,9 @@ void eQ3::onNotify(const std::string &data) {
 // --[pairingRequest]-----------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::pairingRequest(std::string cardkey) {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: pairing request dropped");
-        return;
-    }
-    sendPairingRequest(cardkey);
+    post([this, cardkey] { sendPairingRequest(cardkey); });
 }
 
-// The caller holds the mutex.
 void eQ3::sendPairingRequest(const std::string &cardkey) {
     if (state.connectionState < NONCES_EXCHANGED) {
         // TODO check if slot for nonces_exchanged is already set?
@@ -441,15 +478,7 @@ void eQ3::sendPendingAcks() {
 }
 
 void eQ3::sendCommand(CommandType command) {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: command dropped");
-        return;
-    }
-    Log::line("# Getting Semaphore for sendcommand");
-    auto msg = std::make_shared<eQ3Message::CommandMessage>(command);
-    sendMessage(msg);
-    Log::line("# Semaphore handover");
+    post([this, command] { sendMessage(std::make_shared<eQ3Message::CommandMessage>(command)); });
 }
 
 void eQ3::unlock() {
@@ -465,11 +494,5 @@ void eQ3::open() {
 }
 
 void eQ3::updateInfo() {
-    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
-    if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: status request dropped");
-        return;
-    }
-    auto message = std::make_shared<eQ3Message::StatusRequestMessage>();
-    sendMessage(message);
+    post([this] { sendMessage(std::make_shared<eQ3Message::StatusRequestMessage>()); });
 }
