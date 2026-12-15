@@ -1,6 +1,7 @@
 #include <functional>
 #include <string>
 #include <unity.h>
+#include <vector>
 #include "Bridge.h"
 #include "FakeBoardServices.h"
 #include "FakeClock.h"
@@ -46,6 +47,15 @@ struct BridgeOnFakeBoard {
             lock.deliverEvents();
             clock.advance(10);
         }
+    }
+
+    // Every message published on a topic, oldest first.
+    std::vector<std::string> publishedOn(const std::string &suffix) {
+        std::vector<std::string> messages;
+        for (const auto &entry : mqtt.published)
+            if (entry.first == TOPIC + suffix)
+                messages.push_back(entry.second);
+        return messages;
     }
 
     bool published(const std::string &suffix, const std::string &message) {
@@ -338,6 +348,85 @@ void test_boot_logs_why_the_board_restarted() {
     TEST_ASSERT_TRUE(log.find("Reset reason: task watchdog") != std::string::npos);
 }
 
+void test_commands_arriving_back_to_back_all_run_in_order_and_each_result_is_published() {
+    // Given a booted bridge and a locked lock
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "locked"); });
+    board.mqtt.published.clear();
+
+    // When "2" (unlock) and "3" (lock) arrive before the bridge's next loop pass
+    board.bridge.onMqttMessage("2");
+    board.bridge.onMqttMessage("3");
+    board.runUntil([&] { return board.publishedOn("/state").size() >= 2; });
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then both ran in arrival order: the lock ends locked and both results were published
+    std::vector<std::string> expected = {"unlocked", "locked"};
+    TEST_ASSERT_TRUE(expected == board.publishedOn("/state"));
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+}
+
+void test_status_request_right_after_a_lock_command_does_not_swallow_the_lock_command() {
+    // Given a booted bridge and an unlocked lock
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "unlocked"); });
+    board.mqtt.published.clear();
+
+    // When "3" (lock) and "1" (status) arrive back-to-back
+    board.bridge.onMqttMessage("3");
+    board.bridge.onMqttMessage("1");
+    board.runUntil([&] { return board.publishedOn("/state").size() >= 2; });
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the lock ends locked and both results were published
+    std::vector<std::string> expected = {"locked", "locked"};
+    TEST_ASSERT_TRUE(expected == board.publishedOn("/state"));
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+}
+
+void test_command_arriving_while_the_lock_is_being_talked_to_runs_after_it() {
+    // Given a booted bridge whose "unlock" command is on its way to the lock
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "locked"); });
+    board.mqtt.published.clear();
+    board.bridge.onMqttMessage("2");
+    board.runUntil([&] { return board.radio.on; });
+
+    // When "3" (lock) arrives on another path (the serial console) mid-session
+    board.bridge.onMqttMessage("3");
+    board.runUntil([&] { return board.publishedOn("/state").size() >= 2; });
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then it runs in a session of its own, after the unlock was published
+    std::vector<std::string> expected = {"unlocked", "locked"};
+    TEST_ASSERT_TRUE(expected == board.publishedOn("/state"));
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+}
+
+void test_identical_commands_waiting_back_to_back_are_answered_once() {
+    // Given a booted bridge
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "locked"); });
+    board.mqtt.published.clear();
+
+    // When "1" (status) arrives twice before the bridge reacts
+    board.bridge.onMqttMessage("1");
+    board.bridge.onMqttMessage("1");
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.runUntil([&] { return false; }, 30000);
+
+    // Then the duplicate was coalesced: one answer
+    TEST_ASSERT_EQUAL(1, board.publishedOn("/state").size());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -357,5 +446,9 @@ int main() {
     RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);
     RUN_TEST(test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed);
     RUN_TEST(test_boot_logs_why_the_board_restarted);
+    RUN_TEST(test_commands_arriving_back_to_back_all_run_in_order_and_each_result_is_published);
+    RUN_TEST(test_status_request_right_after_a_lock_command_does_not_swallow_the_lock_command);
+    RUN_TEST(test_command_arriving_while_the_lock_is_being_talked_to_runs_after_it);
+    RUN_TEST(test_identical_commands_waiting_back_to_back_are_answered_once);
     return UNITY_END();
 }

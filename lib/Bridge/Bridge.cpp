@@ -9,6 +9,14 @@ const std::string MQTT_PUB3 = "/battery";
 const uint8_t BATTERY_LOW_FLAG = 0x80;
 const std::string MQTT_PUB4 = "/rssi";
 
+// The first character of an MQTT command payload.
+const char COMMAND_STATUS = '1';
+const char COMMAND_UNLOCK = '2';
+const char COMMAND_LOCK = '3';
+const char COMMAND_OPEN = '4';
+const char COMMAND_TOGGLE = '5';
+const char COMMAND_PAIR = '6';
+
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
@@ -65,28 +73,35 @@ void Bridge::onMqttMessage(const std::string &payload) {
     Log::print("# MQTT: Message received: ");
     const char command = payload[0];
     std::string received;
-    if (command == '6') {
-        do_pair = true;
+    if (command == COMMAND_PAIR) {
         received = "*** pair ***";
-    } else if (command == '5') {
-        do_toggle = true;
+    } else if (command == COMMAND_TOGGLE) {
         received = "*** toggle ***";
-    } else if (command == '4') {
-        do_open = true;
+    } else if (command == COMMAND_OPEN) {
         received = "*** open ***";
-    } else if (command == '3') {
-        do_lock = true;
+    } else if (command == COMMAND_LOCK) {
         received = "*** lock ***";
-    } else if (command == '2') {
-        do_unlock = true;
+    } else if (command == COMMAND_UNLOCK) {
         received = "*** unlock ***";
-    } else if (command == '1') {
-        do_status = true;
+    } else if (command == COMMAND_STATUS) {
         received = "*** status ***";
     } else {
         return;
     }
     Log::line(received);
+    enqueueCommand(command);
+}
+
+// Commands wait in arrival order and run one per BLE session (see startNextCommand).
+// A command identical to the newest waiting one is coalesced into it: a repeated
+// lock, unlock, open, status or pair has nothing new to say. A toggle is never
+// coalesced, because two toggles must cancel each other out.
+void Bridge::enqueueCommand(char command) {
+    if (command != COMMAND_TOGGLE && !pendingCommands.empty() && pendingCommands.back() == command) {
+        Log::line("# MQTT: Same command is already waiting, merged.");
+        return;
+    }
+    pendingCommands.push_back(command);
 }
 
 // ---[MQTTpublish]-------------------------------------------------------------
@@ -177,7 +192,7 @@ void Bridge::begin() {
     greenLedOn(500);
 
     // get lockstatus on boot
-    do_status = true;
+    enqueueCommand(COMMAND_STATUS);
 }
 
 // ---[loop]--------------------------------------------------------------------
@@ -205,8 +220,9 @@ void Bridge::loop() {
             }
         }
     }
-    if (do_open || do_lock || do_unlock || do_status || do_toggle || do_pair)
-        startPendingCommand();
+    // One command per BLE session, and only once the previous result is published.
+    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated)
+        startNextCommand();
 
     if (waitForAnswer)
         finishCommandWhenAnswered();
@@ -214,7 +230,10 @@ void Bridge::loop() {
     board.feedWatchdog();
 }
 
-void Bridge::startPendingCommand() {
+void Bridge::startNextCommand() {
+    const char command = pendingCommands.front();
+    pendingCommands.pop_front();
+
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
     Log::line("# MQTT: Reset /command before executing command.");
     publish(MQTT_SUB, "0");
@@ -230,44 +249,27 @@ void Bridge::startPendingCommand() {
     keyble._LockStatus = -1;
     starttime = clock.millis();
 
-    if (do_open) {
+    if (command == COMMAND_OPEN) {
         Log::line("*** open ***");
         keyble.open();
-        do_open = false;
-    }
-
-    if (do_lock) {
+    } else if (command == COMMAND_LOCK) {
         Log::line("*** lock ***");
         keyble.lock();
-        do_lock = false;
-    }
-
-    if (do_unlock) {
+    } else if (command == COMMAND_UNLOCK) {
         Log::line("*** unlock ***");
         keyble.unlock();
-        do_unlock = false;
-    }
-
-    if (do_status) {
+    } else if (command == COMMAND_STATUS) {
         Log::line("*** get state ***");
         keyble.updateInfo();
-        do_status = false;
-    }
-
-    if (do_toggle) {
+    } else if (command == COMMAND_TOGGLE) {
         Log::line("*** toggle ***");
         if ((status == 2) || (status == 4)) {
             keyble.lock();
-            do_lock = false;
         }
         if (status == 3) {
             keyble.unlock();
-            do_unlock = false;
         }
-        do_toggle = false;
-    }
-
-    if (do_pair) {
+    } else if (command == COMMAND_PAIR) {
         Log::line("*** pair ***");
         // Pairing is not implemented yet: only the key card data format is checked.
         if (config.keyBleKeyCode.length() != 56) {
@@ -277,7 +279,6 @@ void Bridge::startPendingCommand() {
             Log::line("  Serialnumber");
             Log::line("  MxxxxxxxxxxxxKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSSSSSSSSSS");
         }
-        do_pair = false;
     }
 }
 

@@ -2,6 +2,7 @@
 #define BRIDGE_H
 
 #include <cstdint>
+#include <deque>
 #include <string>
 #include "BridgePorts.h"
 #include "Clock.h"
@@ -14,6 +15,8 @@ struct BridgeConfig {
 
 // MQTT <-> Smart Lock bridge: takes commands from MQTT, switches WiFi off while
 // it talks to the lock over BLE, then reconnects and publishes the result.
+// Every command received runs, in arrival order, in a BLE session of its own;
+// its result is published before the next one starts.
 class Bridge {
 public:
     Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, BleRadio &bleRadio,
@@ -31,7 +34,8 @@ private:
     int wifiSignalQuality();
     void publish(const std::string &topicSuffix, const std::string &message);
     void publishState();
-    void startPendingCommand();
+    void enqueueCommand(char command);
+    void startNextCommand();
     void finishCommandWhenAnswered();
     void allLedsOff();
     void redLedOn(int duration);
@@ -45,12 +49,8 @@ private:
     Clock &clock;
     eQ3 &keyble;
 
-    bool do_open = false;
-    bool do_lock = false;
-    bool do_unlock = false;
-    bool do_status = false;
-    bool do_toggle = false;
-    bool do_pair = false;
+    // Commands received but not yet run, oldest first. Each runs in its own BLE session.
+    std::deque<char> pendingCommands;
     bool wifiActive = false;
     bool statusUpdated = false;
     bool waitForAnswer = false;
