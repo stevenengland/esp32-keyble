@@ -76,6 +76,19 @@ void test_boot_publishes_the_lock_state_battery_and_signal() {
     TEST_ASSERT_EQUAL_STRING("-72", board.mqtt.lastPublished(TOPIC + "/rssi").c_str());
 }
 
+void test_boot_publishes_an_rssi_of_minus_100_untruncated() {
+    // Given a lock seen at the edge of the range
+    BridgeOnFakeBoard board;
+    board.lock.rssi = -100;
+
+    // When the bridge boots
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the full signal strength is published
+    TEST_ASSERT_EQUAL_STRING("-100", board.mqtt.lastPublished(TOPIC + "/rssi").c_str());
+}
+
 void test_lock_command_locks_the_lock_and_publishes_locked() {
     // Given a booted bridge and an unlocked lock
     BridgeOnFakeBoard board;
@@ -167,6 +180,7 @@ void test_boot_restarts_the_board_when_wifi_never_connects() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
+    RUN_TEST(test_boot_publishes_an_rssi_of_minus_100_untruncated);
     RUN_TEST(test_lock_command_locks_the_lock_and_publishes_locked);
     RUN_TEST(test_command_clears_the_command_topic_before_it_runs);
     RUN_TEST(test_wifi_is_off_while_the_bridge_talks_to_the_lock);

@@ -99,8 +99,7 @@ void Bridge::publishState() {
     if (keyble.raw_data.size() > 1 && keyble.raw_data[1] == 0x01)
         publish(MQTT_PUB3, "true");
 
-    // The firmware has always sent at most three characters here.
-    publish(MQTT_PUB4, Log::decimal(keyble._RSSI).substr(0, 3));
+    publish(MQTT_PUB4, Log::decimal(keyble._RSSI));
     Log::line("# MQTT: waiting for command...");
 }
 
