@@ -187,7 +187,19 @@ void setup()
 }
 
 // ---[loop]--------------------------------------------------------------------
+// Service console: "1" over USB serial requests the lock status, like MQTT command 1.
+// Only the status request is accepted, so USB access cannot unlock or open the door.
+void handleSerialConsole()
+{
+  while (Serial.available())
+  {
+    if (Serial.read() == '1')
+      bridge->onMqttMessage("1");
+  }
+}
+
 void loop()
 {
+  handleSerialConsole();
   bridge->loop();
 }
