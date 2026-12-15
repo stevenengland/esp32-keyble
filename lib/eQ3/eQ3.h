@@ -21,6 +21,14 @@
 #define BLE_UUID_READ "359d4820-15db-11e6-82bd-0002a5d5c51b"
 #define LOCK_TIMEOUT 35
 
+// What the lock last reported, taken as one consistent set. status is a LockStatus, or
+// LOCK_STATUS_AWAITING_ANSWER / LOCK_STATUS_TIMED_OUT while there is no answer.
+struct LockReport {
+    int status = UNKNOWN;
+    int rssi = 0;
+    std::string rawData; // the lock's status answer; byte 1 holds the battery flag
+};
+
 class eQ3 : public BleTransportListener {
     std::map<ConnectionState,std::function<void(void)>> queue;
 
@@ -61,13 +69,14 @@ class eQ3 : public BleTransportListener {
     std::atomic<bool> scanEnded{false};
     std::atomic<int> otherDevicesInScan{0};
 
+    // The last report. The worker task writes it and the loop task reads it, so it is
+    // only touched with the mutex held.
+    LockReport lastReport;
+
     Mutex mutex;
     std::function<void(LockStatus)> onStatusChange;
 public:
     ClientState state;
-    int _LockStatus = 0;
-    int _RSSI = 0;
-    std::string raw_data;
     void lock();
     void unlock();
     void open();
@@ -81,6 +90,16 @@ public:
     void updateInfo();
     void toggle();
     void setOnStatusChange(std::function<void(LockStatus)> cb);
+    // A snapshot of the last report, safe to take from any task. When the worker holds the
+    // mutex for longer than a moment (it is connecting), the snapshot says "awaiting an
+    // answer": ask again later.
+    LockReport report();
+    // Call before sending a request: the status of an earlier request must not pass for its answer.
+    void markAwaitingAnswer();
+    // Gives up waiting for the answer and returns the outcome, taken in the same mutex hold:
+    // an answer that arrived meanwhile is kept and returned instead of the timeout. If the
+    // mutex cannot be had, the outcome is `inHand` (the caller's last snapshot) as timed out.
+    LockReport markAnswerTimedOut(LockReport inHand);
     // Advances the connection state machine; the board calls it from a worker task.
     bool poll();
 

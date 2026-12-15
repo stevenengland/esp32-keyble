@@ -50,14 +50,14 @@ void test_status_request_reports_the_lock_status() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the lock reports it is locked
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_status_request_records_the_signal_strength_of_the_lock() {
@@ -66,14 +66,14 @@ void test_status_request_records_the_signal_strength_of_the_lock() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.rssi = -91;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the RSSI seen while scanning is kept
-    TEST_ASSERT_EQUAL(-91, keyble._RSSI);
+    TEST_ASSERT_EQUAL(-91, keyble.report().rssi);
 }
 
 void test_status_request_keeps_the_battery_flags() {
@@ -82,14 +82,86 @@ void test_status_request_keeps_the_battery_flags() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.battery = FakeSmartLock::BATTERY_LOW;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the raw status data carries the low-battery flag
-    TEST_ASSERT_EQUAL_HEX8(FakeSmartLock::BATTERY_LOW, (uint8_t) keyble.raw_data[1]);
+    TEST_ASSERT_EQUAL_HEX8(FakeSmartLock::BATTERY_LOW, (uint8_t) keyble.report().rawData[1]);
+}
+
+void test_report_pairs_the_status_with_the_raw_data_and_signal_of_the_same_answer() {
+    // Given a locked lock with a good battery and a strong signal, whose status was read
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.rssi = -50;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
+
+    // When the lock is unlocked, its battery runs low and the status is read again
+    radio.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    radio.battery = FakeSmartLock::BATTERY_LOW;
+    keyble.markAwaitingAnswer();
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+
+    // Then the report shows the second answer as a whole
+    LockReport report = keyble.report();
+    TEST_ASSERT_EQUAL(UNLOCKED, report.status);
+    TEST_ASSERT_EQUAL_HEX8(FakeSmartLock::BATTERY_LOW, (uint8_t) report.rawData[1]);
+    TEST_ASSERT_EQUAL(-50, report.rssi);
+}
+
+void test_marking_the_lock_as_awaiting_an_answer_replaces_the_previous_status() {
+    // Given a lock whose status is known
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status == LOCKED; });
+
+    // When a new request is about to be sent
+    keyble.markAwaitingAnswer();
+
+    // Then the old status no longer passes for the answer
+    TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
+}
+
+void test_giving_up_on_an_unanswered_request_reports_a_timeout() {
+    // Given a request the lock has not answered
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+
+    // When the caller gives up waiting
+    LockReport outcome = keyble.markAnswerTimedOut(keyble.report());
+
+    // Then the outcome and the later reports say so
+    TEST_ASSERT_EQUAL(LOCK_STATUS_TIMED_OUT, outcome.status);
+    TEST_ASSERT_EQUAL(LOCK_STATUS_TIMED_OUT, keyble.report().status);
+}
+
+void test_giving_up_does_not_overwrite_an_answer_that_has_arrived() {
+    // Given a request the lock has answered
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+
+    // When the caller gives up waiting after all, with a snapshot from before the answer
+    LockReport outcome = keyble.markAnswerTimedOut(LockReport());
+
+    // Then the outcome is the lock's answer, which stays
+    TEST_ASSERT_EQUAL(LOCKED, outcome.status);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_unlock_command_unlocks_the_lock_and_reports_it() {
@@ -98,15 +170,15 @@ void test_unlock_command_unlocks_the_lock_and_reports_it() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When it is told to unlock
     keyble.unlock();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the lock accepted the command and the new state is reported
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, radio.lockStatus);
-    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble.report().status);
 }
 
 void test_open_command_opens_the_lock_and_reports_it() {
@@ -114,15 +186,15 @@ void test_open_command_opens_the_lock_and_reports_it() {
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When it is told to open
     keyble.open();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the lock opened and the new state is reported
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_OPEN, radio.lockStatus);
-    TEST_ASSERT_EQUAL(OPENED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(OPENED, keyble.report().status);
 }
 
 void test_reply_with_a_wrong_authentication_value_is_ignored() {
@@ -131,14 +203,14 @@ void test_reply_with_a_wrong_authentication_value_is_ignored() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.corruptReplyAuth = true;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 10000);
 
     // Then no status is taken from the reply
-    TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
 }
 
 void test_multi_fragment_reply_is_acknowledged_with_a_well_formed_fragment() {
@@ -147,11 +219,11 @@ void test_multi_fragment_reply_is_acknowledged_with_a_well_formed_fragment() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.statusReplyFragments = 2;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 10000);
 
     // Then the lock received one 16-byte acknowledgement of the first fragment
     const std::string ackOfFirstFragment("\x80\x00\x81", 3);
@@ -168,14 +240,14 @@ void test_multi_fragment_reply_is_assembled_and_reports_the_status() {
     radio.statusReplyFragments = 2;
     radio.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 10000);
 
     // Then the status from the assembled reply is reported
-    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble.report().status);
 }
 
 void test_three_fragment_reply_is_acknowledged_fragment_by_fragment() {
@@ -184,17 +256,17 @@ void test_three_fragment_reply_is_acknowledged_fragment_by_fragment() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.statusReplyFragments = 3;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 10000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 10000);
 
     // Then the first two fragments were acknowledged and the lock status is reported
     TEST_ASSERT_EQUAL(2, radio.fragmentAcks.size());
     TEST_ASSERT_EQUAL_HEX8(0x82, (uint8_t) radio.fragmentAcks[0][2]);
     TEST_ASSERT_EQUAL_HEX8(0x01, (uint8_t) radio.fragmentAcks[1][2]);
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_multi_fragment_request_is_received_complete_by_the_lock() {
@@ -237,9 +309,9 @@ void test_disconnect_closes_the_connection() {
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // When the connection is closed and the worker runs again
     keyble.disconnect();
@@ -255,9 +327,9 @@ void test_disconnect_reported_by_the_ble_stack_is_only_acted_on_at_the_next_poll
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
     ConnectionState before = keyble.state.connectionState;
 
     // When the BLE stack's task reports the lost link
@@ -291,14 +363,14 @@ void test_fragment_the_lock_never_received_is_written_again_after_5_seconds() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.writesToLose = 1;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested and the lock stays silent
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 20000);
 
     // Then the lost fragment is written again and the request succeeds
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
     TEST_ASSERT_TRUE(radio.received.size() >= 2);
     TEST_ASSERT_EQUAL_STRING(radio.received[0].c_str(), radio.received[1].c_str());
 }
@@ -324,14 +396,14 @@ void test_fragment_is_written_again_until_the_lock_answers() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.writesToLose = 3;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When the status is requested
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 30000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 30000);
 
     // Then the fragment is resent until the lock answers and the request succeeds
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_advertisement_arriving_after_the_session_ended_is_ignored() {
@@ -403,16 +475,16 @@ void test_command_completes_when_the_lock_shows_up_after_a_missed_scan() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.inRange = false;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.updateInfo();
     runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
 
     // When the lock comes into range
     radio.inRange = true;
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 60000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 60000);
 
     // Then the pending status request is answered
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
@@ -420,7 +492,7 @@ void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When a status request runs past the length of a scan
     keyble.updateInfo();
@@ -439,7 +511,7 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     std::string log;
     Log::setSink([&](const std::string &text) { log += text; });
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
 
     // When a status is requested and the connection attempt runs
     keyble.updateInfo();
@@ -450,7 +522,7 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     TEST_ASSERT_FALSE(radio.isConnected());
     TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
     TEST_ASSERT_TRUE(radio.received.empty());
-    TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
     TEST_ASSERT_NOT_EQUAL(std::string::npos, log.find("channel"));
 }
 
@@ -460,17 +532,17 @@ void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.channelOpens = false;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.updateInfo();
     runUntil(keyble, radio, clock, [] { return false; }, 10000);
 
     // When discovery works again and a status is requested
     radio.channelOpens = true;
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
 
     // Then the lock answers
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 namespace {
@@ -497,17 +569,17 @@ void test_unsolicited_status_change_does_not_drop_the_unanswered_status_request(
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.statusInfoAnswersToLose = 1;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.updateInfo();
     runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
 
     // When the lock announces a status change on its own while the request is unanswered
     radio.announceStatusChange();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 20000);
 
     // Then the request was not dropped: it is written again and its answer reports the status
     TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
-    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
 }
 
 void test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows() {
@@ -517,17 +589,17 @@ void test_second_status_change_after_a_command_does_not_drop_the_status_request_
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.statusInfoAnswersToLose = 1;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
-    keyble._LockStatus = -1;
+    keyble.markAwaitingAnswer();
     keyble.unlock();
     runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
 
     // When the lock announces another status change while that status request is unanswered
     radio.announceStatusChange();
-    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; }, 20000);
 
     // Then the status request was not dropped: it is written again and its answer reports the new state
     TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
-    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble.report().status);
 }
 
 int main() {
@@ -535,6 +607,10 @@ int main() {
     RUN_TEST(test_status_request_reports_the_lock_status);
     RUN_TEST(test_status_request_records_the_signal_strength_of_the_lock);
     RUN_TEST(test_status_request_keeps_the_battery_flags);
+    RUN_TEST(test_report_pairs_the_status_with_the_raw_data_and_signal_of_the_same_answer);
+    RUN_TEST(test_marking_the_lock_as_awaiting_an_answer_replaces_the_previous_status);
+    RUN_TEST(test_giving_up_on_an_unanswered_request_reports_a_timeout);
+    RUN_TEST(test_giving_up_does_not_overwrite_an_answer_that_has_arrived);
     RUN_TEST(test_unlock_command_unlocks_the_lock_and_reports_it);
     RUN_TEST(test_open_command_opens_the_lock_and_reports_it);
     RUN_TEST(test_reply_with_a_wrong_authentication_value_is_ignored);

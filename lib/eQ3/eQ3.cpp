@@ -13,6 +13,7 @@ using namespace std;
 #define SEMAPHORE_WAIT_TIME_MS 10000
 #define RESEND_AFTER_SECONDS 5
 #define SCAN_SECONDS 25
+#define REPORT_WAIT_TIME_MS 100
 
 // -----------------------------------------------------------------------------
 // --[ctor]---------------------------------------------------------------------
@@ -59,7 +60,7 @@ void eQ3::applyBleEvents() {
         state.connectionState = CONNECTING;
     }
     if (lockSeen.exchange(false) && state.connectionState == SCANNING) {
-        _RSSI = lockRssi;
+        lastReport.rssi = lockRssi;
         state.connectionState = FOUND;
     }
 }
@@ -150,6 +151,40 @@ void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
         return;
     }
     onStatusChange = cb;
+}
+
+// -----------------------------------------------------------------------------
+// --[lock report]-------------------------------------------------------------
+// -----------------------------------------------------------------------------
+LockReport eQ3::report() {
+    MutexLock lock(mutex, REPORT_WAIT_TIME_MS);
+    if (!lock.isHeld()) {
+        LockReport noNews;
+        noNews.status = LOCK_STATUS_AWAITING_ANSWER;
+        return noNews;
+    }
+    return lastReport;
+}
+
+void eQ3::markAwaitingAnswer() {
+    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
+    if (!lock.isHeld()) {
+        Log::line("# Mutex timeout: request not marked as awaiting its answer");
+        return;
+    }
+    lastReport.status = LOCK_STATUS_AWAITING_ANSWER;
+}
+
+LockReport eQ3::markAnswerTimedOut(LockReport inHand) {
+    MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
+    if (!lock.isHeld()) {
+        Log::line("# Mutex timeout: request not marked as timed out");
+        inHand.status = LOCK_STATUS_TIMED_OUT;
+        return inHand;
+    }
+    if (lastReport.status == LOCK_STATUS_AWAITING_ANSWER)
+        lastReport.status = LOCK_STATUS_TIMED_OUT;
+    return lastReport;
 }
 
 // -----------------------------------------------------------------------------
@@ -357,8 +392,8 @@ void eQ3::onNotify(const std::string &data) {
                 eQ3Message::Status_Info_Message message;
                 message.data = msgdata;
                 Log::line("# New state: " + Log::decimal(message.getLockStatus()));
-                _LockStatus = message.getLockStatus();
-                raw_data = message.data;
+                lastReport.status = message.getLockStatus();
+                lastReport.rawData = message.data;
                 //onStatusChange((LockStatus)message.getLockStatus()); // BUG: löst einen Reset aus!!
                 break;
             }
