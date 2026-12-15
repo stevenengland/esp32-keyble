@@ -45,12 +45,15 @@ public:
     // The lock advertises but refuses the connection (e.g. it is busy with another client).
     bool acceptsConnections = true;
     std::vector<std::string> otherDevices; // other advertisers heard on every scan
+    bool channelOpens = true; // false: service/characteristic discovery fails
 
     // --- what the client did
     std::vector<std::string> received;
     std::vector<std::string> fragmentAcks;
     int scans = 0;
     int connectAttempts = 0;
+    int channelAttempts = 0;
+    bool isConnected() const { return connected; }
 
     void deliverEvents() {
         if (scanning && clock && clock->millis() >= scanEndsAt) {
@@ -89,7 +92,10 @@ public:
         return true;
     }
 
-    void openLockChannel() override {}
+    bool openLockChannel() override {
+        channelAttempts++;
+        return channelOpens;
+    }
 
     void write(const std::string &fragment) override {
         received.push_back(fragment);

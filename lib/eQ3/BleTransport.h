@@ -28,7 +28,9 @@ public:
     // Blocking. Reports onConnected before returning when the link is up.
     virtual bool connect(const std::string &address) = 0;
     // Discovers the lock's service and subscribes to its notifications.
-    virtual void openLockChannel() = 0;
+    // Returns false when the lock does not offer the expected service or
+    // characteristics; the link is then unusable and the caller should drop it.
+    virtual bool openLockChannel() = 0;
     // Writes one 16-byte message fragment.
     virtual void write(const std::string &fragment) = 0;
     virtual void disconnect() = 0;

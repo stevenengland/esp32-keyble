@@ -38,11 +38,18 @@ bool Esp32BleTransport::connect(const std::string &address) {
     return bleClient->connect(BLEAddress(address), BLE_ADDR_TYPE_PUBLIC);
 }
 
-void Esp32BleTransport::openLockChannel() {
+bool Esp32BleTransport::openLockChannel() {
     BLERemoteService *comm = bleClient->getService(BLEUUID(BLE_UUID_SERVICE));
+    if (comm == nullptr)
+        return false;
     sendChar = comm->getCharacteristic(BLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
     recvChar = comm->getCharacteristic(BLEUUID(BLE_UUID_READ));  // read buffer characteristic
+    if (sendChar == nullptr || recvChar == nullptr) {
+        sendChar = recvChar = nullptr;
+        return false;
+    }
     recvChar->registerForNotify(&Esp32BleTransport::onNotifyFromLibrary);
+    return true;
 }
 
 void Esp32BleTransport::write(const std::string &fragment) {
