@@ -29,7 +29,8 @@ public:
 private:
     void pause(uint32_t ms);
     void setupWifi();
-    void setupMqtt();
+    bool waitWhileWifiIsUp(uint32_t ms);
+    bool setupMqtt();
     void setWifi(bool active);
     int wifiSignalQuality();
     void publish(const std::string &topicSuffix, const std::string &message);
