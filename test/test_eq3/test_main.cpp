@@ -218,6 +218,20 @@ void test_multi_fragment_request_is_received_complete_by_the_lock() {
     TEST_ASSERT_EQUAL(30, pairing.size());
 }
 
+void test_pairing_request_is_not_written_again_once_the_lock_answered_it() {
+    // Given a lock that answers a pairing request with ANSWER_WITH_SECURITY
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the pairing request is sent and the client keeps running well past the resend time
+    keyble.pairingRequest("ffeeddccbbaa99887766554433221100");
+    runUntil(keyble, radio, clock, [] { return false; }, 15000);
+
+    // Then the lock received the connection request and the pairing request once each
+    TEST_ASSERT_EQUAL(2, radio.receivedMessages.size());
+}
+
 void test_disconnect_closes_the_connection() {
     // Given a connected lock that answered a status request
     FakeClock clock;
@@ -459,6 +473,63 @@ void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
     TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
 }
 
+namespace {
+int timesWritten(const FakeSmartLock &radio, const std::string &fragment) {
+    int times = 0;
+    for (const std::string &written : radio.received)
+        if (written == fragment)
+            times++;
+    return times;
+}
+
+// The fragment of the first status request (0x82) the lock received; empty if none yet.
+std::string firstStatusRequestFragment(const FakeSmartLock &radio) {
+    for (const std::string &written : radio.received)
+        if ((uint8_t) written[1] == 0x82)
+            return written;
+    return "";
+}
+} // namespace
+
+void test_unsolicited_status_change_does_not_drop_the_unanswered_status_request() {
+    // Given a lock that loses its answer to the first status request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.statusInfoAnswersToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
+
+    // When the lock announces a status change on its own while the request is unanswered
+    radio.announceStatusChange();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+
+    // Then the request was not dropped: it is written again and its answer reports the status
+    TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
+void test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows() {
+    // Given a lock that loses its answer to the first status request, which the
+    // status change after a command triggers
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.statusInfoAnswersToLose = 1;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.unlock();
+    runUntil(keyble, radio, clock, [&] { return !firstStatusRequestFragment(radio).empty(); });
+
+    // When the lock announces another status change while that status request is unanswered
+    radio.announceStatusChange();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 20000);
+
+    // Then the status request was not dropped: it is written again and its answer reports the new state
+    TEST_ASSERT_EQUAL(2, timesWritten(radio, firstStatusRequestFragment(radio)));
+    TEST_ASSERT_EQUAL(UNLOCKED, keyble._LockStatus);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -471,6 +542,7 @@ int main() {
     RUN_TEST(test_multi_fragment_reply_is_assembled_and_reports_the_status);
     RUN_TEST(test_three_fragment_reply_is_acknowledged_fragment_by_fragment);
     RUN_TEST(test_multi_fragment_request_is_received_complete_by_the_lock);
+    RUN_TEST(test_pairing_request_is_not_written_again_once_the_lock_answered_it);
     RUN_TEST(test_disconnect_closes_the_connection);
     RUN_TEST(test_disconnect_reported_by_the_ble_stack_is_only_acted_on_at_the_next_poll);
     RUN_TEST(test_scan_is_stopped_the_moment_the_lock_is_heard);
@@ -485,5 +557,7 @@ int main() {
     RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
     RUN_TEST(test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock);
     RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
+    RUN_TEST(test_unsolicited_status_change_does_not_drop_the_unanswered_status_request);
+    RUN_TEST(test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows);
     return UNITY_END();
 }

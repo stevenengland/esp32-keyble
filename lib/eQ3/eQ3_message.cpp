@@ -89,6 +89,17 @@ void eQ3Message::Message::decode() {
 }
 
 // -----------------------------------------------------------------------------
+// --[answerType]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Answers as keyble.js awaits them: Connection_Request -> CONNECTION_INFO, Status_Request ->
+// STATUS_INFO, Pairing_Request -> ANSWER_WITH_SECURITY. Its send_command awaits none; the lock
+// sends ANSWER_WITH_SECURITY after a command, which is what releases it here.
+// The default is a request nobody sends; the fragment ack that releases it cannot arrive for it.
+char eQ3Message::Message::answerType() const {
+    return FRAGMENT_ACK;
+}
+
+// -----------------------------------------------------------------------------
 // --[Connection_Info_Message]--------------------------------------------------
 // -----------------------------------------------------------------------------
 eQ3Message::Connection_Info_Message::Connection_Info_Message() {
@@ -267,4 +278,32 @@ eQ3Message::FragmentAckMessage::FragmentAckMessage(char fragment_id) {
     data.append(1, fragment_ack_id);
     data.append(1, fragment_id);
     data.resize(16, 0);
+}
+
+// -----------------------------------------------------------------------------
+// --[answerType]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+char eQ3Message::Connection_Request_Message::answerType() const {
+    return 0x03;
+}
+
+// -----------------------------------------------------------------------------
+// --[answerType]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+char eQ3Message::StatusRequestMessage::answerType() const {
+    return static_cast<char>(0x83);
+}
+
+// -----------------------------------------------------------------------------
+// --[answerType]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+char eQ3Message::CommandMessage::answerType() const {
+    return static_cast<char>(0x81);
+}
+
+// -----------------------------------------------------------------------------
+// --[answerType]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+char eQ3Message::PairingRequestMessage::answerType() const {
+    return static_cast<char>(0x81); // keyble.js pair(): await_message('ANSWER_WITH_SECURITY')
 }

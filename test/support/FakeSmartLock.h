@@ -51,6 +51,8 @@ public:
     bool acceptsConnections = true;
     std::vector<std::string> otherDevices; // other advertisers heard on every scan
     bool channelOpens = true; // false: service/characteristic discovery fails
+    // The lock never sends the STATUS_INFO answer to the next N status requests.
+    int statusInfoAnswersToLose = 0;
 
     // --- what the client did
     std::vector<std::string> received;
@@ -63,6 +65,9 @@ public:
     int channelAttempts = 0;
     bool isConnected() const { return connected; }
     bool isScanning() const { return scanning; }
+
+    // The lock tells the client on its own that its state changed (e.g. someone turned the key).
+    void announceStatusChange() { replyPlain(STATUS_CHANGED, ""); }
 
     void deliverEvents() {
         if (scanning && clock && clock->millis() >= scanEndsAt) {
@@ -195,13 +200,18 @@ private:
             replyPlain(CONNECTION_INFO, std::string(1, message[1]) + lockNonce + std::string("\x00\x01\x02", 3));
             return;
         }
-        if (type == PAIRING_REQUEST)
-            return; // the lock's answer to pairing is not modelled
+        if (type == PAIRING_REQUEST) {
+            replySecure(ANSWER_WITH_SECURITY, std::string(8, '\0'));
+            return;
+        }
         std::string plain;
         if (!openSecure(message, plain))
             return;
         if (type == STATUS_REQUEST) {
-            replySecure(STATUS_INFO, statusPayload());
+            if (statusInfoAnswersToLose > 0)
+                statusInfoAnswersToLose--;
+            else
+                replySecure(STATUS_INFO, statusPayload());
         } else if (type == COMMAND) {
             static const uint8_t statusAfterCommand[] = {STATUS_LOCKED, STATUS_UNLOCKED, STATUS_OPEN};
             lockStatus = statusAfterCommand[(uint8_t) plain[0]];
