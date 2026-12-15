@@ -301,6 +301,8 @@ void Bridge::finishCommandWhenAnswered() {
 
         if (finished) {
             Log::line("# BLE: Done!");
+            // Whatever the lock did not answer in time must not run on the next connection.
+            keyble.abandonPendingCommands();
             do {
                 keyble.disconnect();
                 pause(100);
