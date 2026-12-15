@@ -1,148 +1,104 @@
-#include <Arduino.h>
+#include <cassert>
+#include <cstdlib>
 #include <string>
-#include <BLEDevice.h>
+#include <utility>
 #include <ctime>
 #include <sstream>
 #include "eQ3.h"
 #include "eQ3_util.h"
+#include "Log.h"
 using namespace std;
 
-int _LockStatus = 0;
-int _RSSI = 0;
-
-// -----------------------------------------------------------------------------
-// --[tickTask]-----------------------------------------------------------------
-// -----------------------------------------------------------------------------
-void tickTask(void *params) {
-    auto * inst = (eQ3*) params;
-    while(inst->onTick())
-        yield();
-}
-
-eQ3* cb_instance;
-
-#define SEMAPHORE_WAIT_TIME  (10000 / portTICK_PERIOD_MS)
-
-// -----------------------------------------------------------------------------
-// --[notify_func]--------------------------------------------------------------
-// -----------------------------------------------------------------------------
-void notify_func(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify) {
-    cb_instance->onNotify(pBLERemoteCharacteristic,pData,length,isNotify);
-}
+#define SEMAPHORE_WAIT_TIME_MS 10000
 
 // -----------------------------------------------------------------------------
 // --[ctor]---------------------------------------------------------------------
 // -----------------------------------------------------------------------------
-// Important: Initialize BLEDevice::init(""); yourself
-eQ3::eQ3(std::string ble_address, std::string user_key, unsigned char user_id) {
+eQ3::eQ3(BleTransport &transport, Clock &clock, std::function<uint32_t()> random,
+         std::string ble_address, std::string user_key, unsigned char user_id)
+    : transport(transport), clock(clock), random(random) {
     state.user_key = hexstring_to_string(user_key);
-    //Serial.println(state.user_key.length());
     state.user_id = user_id;
 
-    cb_instance = this;
-    mutex = xSemaphoreCreateMutex();
     this->address = ble_address;
+    transport.setListener(this);
+}
 
-    // init BLE scan
-    bleScan = BLEDevice::getScan();
-    bleScan->setAdvertisedDeviceCallbacks(this);
-    bleScan->setActiveScan(true);
-    bleScan->setInterval(160);
-    bleScan->setWindow(200);
-    
-
-    // TODO move this out to an extra init?
-    bleClient = BLEDevice::createClient();
-    bleClient->setClientCallbacks((BLEClientCallbacks *)this);
-
-    // pin to core 1 (where the Arduino main loop resides), priority 1
-    xTaskCreatePinnedToCore(&tickTask, "worker", 10000, this, 1, nullptr, 1);
+time_t eQ3::nowSeconds() {
+    return clock.millis() / 1000;
 }
 
 // -----------------------------------------------------------------------------
-// --[onConnect]----------------------------------------------------------------
+// --[onConnected]--------------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onConnect(BLEClient *pClient) {
-    Serial.println("# Connecting...");
+void eQ3::onConnected() {
+    Log::line("# Connecting...");
     state.connectionState = CONNECTING;
 }
 
 // -----------------------------------------------------------------------------
-// --[onDisconnect]-------------------------------------------------------------
+// --[onDisconnected]-----------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onDisconnect(BLEClient *pClient) {
-    Serial.println("# Disconnected!");
+void eQ3::onDisconnected() {
+    Log::line("# Disconnected!");
     state.connectionState = DISCONNECTED;
     recvFragments.clear();
     sendQueue = std::queue<eQ3Message::MessageFragment>(); // clear queue
     queue.clear();
-    sendChar = recvChar = nullptr;
 }
 
 // -----------------------------------------------------------------------------
-// --[onTick]-------------------------------------------------------------------
+// --[poll]---------------------------------------------------------------------
 // -----------------------------------------------------------------------------
-bool eQ3::onTick() {
+bool eQ3::poll() {
     // end task when disconnected?
     //if (state.connectionState == DISCONNECTED)
     //    return false;
-    if (xSemaphoreTake(mutex, 0)) {
+    if (mutex.take(0)) {
         if (state.connectionState == FOUND) {
-            Serial.println("# Connecting in tick");
-            bleClient->connect(BLEAddress(address), BLE_ADDR_TYPE_PUBLIC);
+            Log::line("# Connecting in tick");
+            transport.connect(address);
         } else if (state.connectionState == CONNECTING) {
-            Serial.println("# Connected in tick");
-            BLERemoteService *comm;
-            comm = bleClient->getService(BLEUUID(BLE_UUID_SERVICE));
-            sendChar = comm->getCharacteristic(BLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
-            recvChar = comm->getCharacteristic(BLEUUID(BLE_UUID_READ)); // read buffer characteristic
-            //recvChar->setNotifyCallbacks((BLERemoteCharacteristicCallbacks*)this);
-            recvChar->registerForNotify(&notify_func);
-            lastActivity = time(NULL);
+            Log::line("# Connected in tick");
+            transport.openLockChannel();
+            lastActivity = nowSeconds();
             state.connectionState = CONNECTED;
             auto queueFunc = queue.find(CONNECTED);
             if (queueFunc != queue.end()) {
-                queue.erase(CONNECTED);
-                //xSemaphoreGive(mutex); // function will take the semaphore again
-                queueFunc->second();
+                auto pendingStep = std::move(queueFunc->second);
+                queue.erase(queueFunc);
+                pendingStep();
             }
         } else {
             sendNextFragment();
-            lastActivity = time(NULL);
+            lastActivity = nowSeconds();
         }
         // TODO disconnect if no answer for long time?
-       /* if (state.connectionState >= CONNECTED && difftime(lastActivity, time(NULL)) > LOCK_TIMEOUT && sendQueue.empty()) {
-            Serial.println("# Lock timeout");
-            bleClient->disconnect();
-        }*/
-        xSemaphoreGive(mutex);
+        mutex.give();
     }
     return true;
 }
 
 // -----------------------------------------------------------------------------
-// --[onResult]-----------------------------------------------------------------
+// --[onDeviceFound]------------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onResult(BLEAdvertisedDevice advertisedDevice) {
-    if (advertisedDevice.getAddress().toString() == address) { // TODO: Make name and address variable
-        Serial.print("# Found device: ");
-        Serial.println(advertisedDevice.getAddress().toString().c_str());
-        Serial.print("# RSSI: ");
-        Serial.println(advertisedDevice.getRSSI());
-        _RSSI = advertisedDevice.getRSSI();
-        bleScan->stop();
+void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
+    if (foundAddress == address) {
+        Log::line("# Found device: " + foundAddress);
+        Log::line("# RSSI: " + Log::decimal(rssi));
+        _RSSI = rssi;
+        transport.stopScan();
         state.connectionState = FOUND;
     }
- 
 }
 
 // -----------------------------------------------------------------------------
 // --[setOnStatusChange]--------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
-    xSemaphoreTake(mutex, SEMAPHORE_WAIT_TIME);
+    mutex.take(SEMAPHORE_WAIT_TIME_MS);
     onStatusChange = cb;
-    xSemaphoreGive(mutex);
+    mutex.give();
 }
 
 // -----------------------------------------------------------------------------
@@ -151,9 +107,9 @@ void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
 void eQ3::exchangeNonces() {
     state.local_session_nonce.clear();
     for (int i = 0; i < 8; i++)
-        state.local_session_nonce.append(1,esp_random());
+        state.local_session_nonce.append(1, random());
     auto *msg = new eQ3Message::Connection_Request_Message;
-    Serial.println("# Nonce exchange");
+    Log::line("# Nonce exchange");
     sendMessage(msg);
 }
 
@@ -162,10 +118,15 @@ void eQ3::exchangeNonces() {
 // -----------------------------------------------------------------------------
 void eQ3::connect() {
     state.connectionState = SCANNING;
-    bleScan->start(25, nullptr, false);
-    Serial.println("# Searching ...");
-    //state.connectionState = FOUND;
-    //Serial.println("connecting directly...");
+    transport.startScan(25);
+    Log::line("# Searching ...");
+}
+
+// -----------------------------------------------------------------------------
+// --[disconnect]---------------------------------------------------------------
+// -----------------------------------------------------------------------------
+void eQ3::disconnect() {
+    transport.disconnect();
 }
 
 // -----------------------------------------------------------------------------
@@ -177,7 +138,7 @@ bool eQ3::sendMessage(eQ3Message::Message *msg) {
         if (state.connectionState < NONCES_EXCHANGED) {
             // TODO check if slot for nonces_exchanged is already set?
             queue.insert(make_pair(NONCES_EXCHANGED,[this,msg]{
-                Serial.println("# sendMessage called again...");
+                Log::line("# sendMessage called again...");
                 sendMessage(msg);
             }));
             exchangeNonces();
@@ -220,7 +181,7 @@ bool eQ3::sendMessage(eQ3Message::Message *msg) {
             frag.data.append(16 - (frag.data.length() % 16), 0);  // padding
         sendQueue.push(frag);
     }
-    Serial.println("# sendMessage end.");;
+    Log::line("# sendMessage end.");
     free(msg);
     return true;
 }
@@ -228,14 +189,13 @@ bool eQ3::sendMessage(eQ3Message::Message *msg) {
 // -----------------------------------------------------------------------------
 // --[onNotify]-----------------------------------------------------------------
 // -----------------------------------------------------------------------------
-void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify) {
-    xSemaphoreTake(mutex, SEMAPHORE_WAIT_TIME);
+void eQ3::onNotify(const std::string &data) {
+    mutex.take(SEMAPHORE_WAIT_TIME_MS);
     eQ3Message::MessageFragment frag;
-    lastActivity = time(NULL);
-    frag.data = std::string((char *) pData, length);
+    lastActivity = nowSeconds();
+    frag.data = data;
     recvFragments.push_back(frag);
-    Serial.print("# Fragment Data: ");
-    Serial.println(string_to_hex(frag.data).c_str());
+    Log::line("# Fragment Data: " + string_to_hex(frag.data));
     if (frag.isLast()) {
         if (!sendQueue.empty())
             sendQueue.pop();
@@ -251,33 +211,26 @@ void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* p
             auto msg_security_counter = static_cast<uint16_t>(msgdata[msgdata.length() - 6]);
             msg_security_counter <<= 8;
             msg_security_counter += msgdata[msgdata.length() - 5];
-            //Serial.println((int)msg_security_counter);
             if (msg_security_counter <= state.remote_security_counter) {
-                Serial.print("# Msg. security counter: ");
-                Serial.println(msg_security_counter);
-                Serial.print("# Security counter: ");
-                Serial.println(state.remote_security_counter);
-                Serial.println("# Falscher remote counter");
-                xSemaphoreGive(mutex);
+                Log::line("# Msg. security counter: " + Log::decimal(msg_security_counter));
+                Log::line("# Security counter: " + Log::decimal(state.remote_security_counter));
+                Log::line("# Falscher remote counter");
+                mutex.give();
                 return;
             }
             state.remote_security_counter = msg_security_counter;
             string msg_auth_value = msgdata.substr(msgdata.length() - 4, 4);
-            Serial.print("# Auth value: ");
-            Serial.println(string_to_hex(msg_auth_value).c_str());
-            //std::string decrypted = crypt_data(msgdata.substr(0, msgdata.length() - 6), msgtype,
+            Log::line("# Auth value: " + string_to_hex(msg_auth_value));
             std::string decrypted = crypt_data(msgdata.substr(1, msgdata.length() - 7), msgtype, state.local_session_nonce, state.remote_security_counter, state.user_key);
-            Serial.print("# Crypted data: ");
-            Serial.println(string_to_hex(msgdata.substr(1, msgdata.length() - 7)).c_str());
+            Log::line("# Crypted data: " + string_to_hex(msgdata.substr(1, msgdata.length() - 7)));
             std::string computed_auth_value = compute_auth_value(decrypted, msgtype, state.local_session_nonce, state.remote_security_counter, state.user_key);
             if (msg_auth_value != computed_auth_value) {
-                Serial.println("# Auth value mismatch");
-                xSemaphoreGive(mutex);
+                Log::line("# Auth value mismatch");
+                mutex.give();
                 return;
             }
             msgdata = decrypted;
-            Serial.print("# Decrypted: ");
-            Serial.println(string_to_hex(msgdata).c_str());
+            Log::line("# Decrypted: " + string_to_hex(msgdata));
         }
 
         switch (msgtype) {
@@ -285,23 +238,23 @@ void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* p
                 // fragment ack, remove first
                 if (!sendQueue.empty())
                     sendQueue.pop();
-                xSemaphoreGive(mutex);
+                mutex.give();
                 return;
             }
 
             case 0x81: // answer with security
                 // TODO call callback to user that pairing succeeded
-                Serial.println("# Answer with security...");
+                Log::line("# Answer with security...");
                 break;
 
             case 0x01: // answer without security
                 // TODO report error
-                Serial.println("# Answer without security...");
+                Log::line("# Answer without security...");
                 break;
 
             case 0x05: {
                 // status changed notification
-                Serial.println("# Status changed notification");
+                Log::line("# Status changed notification");
                 // TODO request status
                 auto * message = new eQ3Message::StatusRequestMessage;
                 sendMessage(message);
@@ -319,14 +272,14 @@ void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* p
                 state.remote_security_counter = 0;
                 state.connectionState = NONCES_EXCHANGED;
 
-                Serial.println("# Nonce exchanged");
+                Log::line("# Nonce exchanged");
                 auto queueFunc = queue.find(NONCES_EXCHANGED);
                 if (queueFunc != queue.end()) {
+                    auto pendingStep = std::move(queueFunc->second);
                     queue.erase(queueFunc);
-                    //xSemaphoreGive(mutex); // function will take the semaphore again
-                    queueFunc->second();
+                    pendingStep();
                 }
-                xSemaphoreGive(mutex);
+                mutex.give();
                 return;
             }
 
@@ -334,8 +287,7 @@ void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* p
                 // status info
                 eQ3Message::Status_Info_Message message;
                 message.data = msgdata;
-                Serial.print("# New state: ");
-                Serial.println(message.getLockStatus());
+                Log::line("# New state: " + Log::decimal(message.getLockStatus()));
                 _LockStatus = message.getLockStatus();
                 raw_data = message.data;
                 //onStatusChange((LockStatus)message.getLockStatus()); // BUG: löst einen Reset aus!!
@@ -344,26 +296,26 @@ void eQ3::onNotify(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* p
 
             default:
             /*case 0x8f: */{ // user info
-                Serial.println("# User info");
-                xSemaphoreGive(mutex);
+                Log::line("# User info");
+                mutex.give();
                 return;
             }
         }
 
     } else {
         // create ack
-        Serial.println("# send Ack ");
+        Log::line("# send Ack ");
         eQ3Message::FragmentAckMessage ack(frag.getStatusByte());
         sendQueue.push(ack);
     }
-    xSemaphoreGive(mutex);
+    mutex.give();
 }
 
 // -----------------------------------------------------------------------------
 // --[pairingRequest]-----------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::pairingRequest(std::string cardkey) {
-    xSemaphoreTake(mutex, SEMAPHORE_WAIT_TIME);
+    mutex.take(SEMAPHORE_WAIT_TIME_MS);
     if (state.connectionState < NONCES_EXCHANGED) {
         // TODO check if slot for nonces_exchanged is already set?
 
@@ -371,16 +323,15 @@ void eQ3::pairingRequest(std::string cardkey) {
         queue.insert(make_pair(NONCES_EXCHANGED,[this,cardkey]{
             pairingRequest(cardkey);
         }));
-        Serial.println("# Pairing request");
+        Log::line("# Pairing request");
         exchangeNonces();
-        xSemaphoreGive(mutex);
+        mutex.give();
         return;
     }
     auto *message = new eQ3Message::PairingRequestMessage();
     //return concatenated_array([data.user_id], padded_array(data.encrypted_pair_key, 22, 0), integer_to_byte_array(data.security_counter, 2), data.authentication_value);
     message->data.append(1, state.user_id);
-    Serial.print("#Message id: ");
-    Serial.println((int) message->id);
+    Log::line("#Message id: " + Log::decimal((int) message->id));
 
     // enc pair key
     assert(state.remote_session_nonce.length() == 8);
@@ -409,7 +360,7 @@ void eQ3::pairingRequest(std::string cardkey) {
     message->data.append(auth_value);
     assert(message->data.length() == 29);
     sendMessage(message);
-    xSemaphoreGive(mutex);
+    mutex.give();
 }
 
 // -----------------------------------------------------------------------------
@@ -418,24 +369,23 @@ void eQ3::pairingRequest(std::string cardkey) {
 void eQ3::sendNextFragment() {
     if (sendQueue.empty())
         return;
-    if (sendQueue.front().sent && std::difftime(sendQueue.front().timeSent, std::time(NULL)) < 5)
+    if (sendQueue.front().sent && std::difftime(sendQueue.front().timeSent, nowSeconds()) < 5)
         return;
     sendQueue.front().sent = true;
-    Serial.print("# Sending actual fragment: ");
     string data = sendQueue.front().data;
-    sendQueue.front().timeSent = std::time(NULL);
-    Serial.println(string_to_hex(data).c_str());
+    sendQueue.front().timeSent = nowSeconds();
+    Log::line("# Sending actual fragment: " + string_to_hex(data));
     assert(data.length() == 16);
-    sendChar->writeValue((uint8_t *) (data.c_str()), 16, true);
+    transport.write(data);
 }
 
 void eQ3::sendCommand(CommandType command) {
-    xSemaphoreTake(mutex, SEMAPHORE_WAIT_TIME);
-    Serial.println("# Getting Semaphore for sendcommand");
+    mutex.take(SEMAPHORE_WAIT_TIME_MS);
+    Log::line("# Getting Semaphore for sendcommand");
     auto msg = new eQ3Message::CommandMessage(command);
     sendMessage(msg);
-    Serial.println("# Semaphore handover");
-    xSemaphoreGive(mutex);
+    Log::line("# Semaphore handover");
+    mutex.give();
 }
 
 void eQ3::unlock() {
@@ -451,8 +401,8 @@ void eQ3::open() {
 }
 
 void eQ3::updateInfo() {
-    xSemaphoreTake(mutex, SEMAPHORE_WAIT_TIME);
+    mutex.take(SEMAPHORE_WAIT_TIME_MS);
     auto * message = new eQ3Message::StatusRequestMessage;
     sendMessage(message);
-    xSemaphoreGive(mutex);
+    mutex.give();
 }

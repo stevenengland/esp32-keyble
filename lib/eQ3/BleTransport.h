@@ -1,0 +1,34 @@
+#ifndef DOOR_OPENER_BLE_TRANSPORT_H
+#define DOOR_OPENER_BLE_TRANSPORT_H
+
+#include <cstdint>
+#include <string>
+
+// Events a BleTransport reports back. Calls may arrive on the BLE stack's task.
+class BleTransportListener {
+public:
+    virtual ~BleTransportListener() = default;
+    virtual void onDeviceFound(const std::string &address, int rssi) = 0;
+    virtual void onConnected() = 0;
+    virtual void onDisconnected() = 0;
+    virtual void onNotify(const std::string &data) = 0;
+};
+
+// What eQ3 needs from a BLE stack to talk to one Smart Lock.
+class BleTransport {
+public:
+    virtual ~BleTransport() = default;
+    virtual void setListener(BleTransportListener *listener) = 0;
+    // Non-blocking; every advertisement seen is reported via onDeviceFound.
+    virtual void startScan(uint32_t durationSeconds) = 0;
+    virtual void stopScan() = 0;
+    // Blocking. Reports onConnected before returning when the link is up.
+    virtual bool connect(const std::string &address) = 0;
+    // Discovers the lock's service and subscribes to its notifications.
+    virtual void openLockChannel() = 0;
+    // Writes one 16-byte message fragment.
+    virtual void write(const std::string &fragment) = 0;
+    virtual void disconnect() = 0;
+};
+
+#endif // DOOR_OPENER_BLE_TRANSPORT_H

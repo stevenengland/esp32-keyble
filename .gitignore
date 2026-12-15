@@ -105,3 +105,6 @@ cmake-build-debug
 # End of https://www.gitignore.io/api/clion+all,platformio,visualstudiocode
 #
 secrets.h
+
+# PlatformIO
+.pio/
