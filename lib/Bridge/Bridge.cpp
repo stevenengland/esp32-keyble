@@ -27,6 +27,10 @@ const uint32_t MQTT_RETRY_MAX_MS = 60000;
 const uint32_t MQTT_WAIT_SLICE_MS = 5000; // feeds the watchdog and checks WiFi this often
 const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 
+// A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
+const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
+const uint32_t BLE_LINK_CHECK_INTERVAL_MS = 100;
+
 // PubSubClient::state() codes, in words.
 std::string mqttStateName(int state) {
     switch (state) {
@@ -80,6 +84,16 @@ Bridge::Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, 
 void Bridge::pause(uint32_t ms) {
     clock.delay(ms);
     board.feedWatchdog();
+}
+
+// Waits for the BLE link to close, with the watchdog fed. False when it is still up after the timeout.
+bool Bridge::waitForBleLinkToClose() {
+    for (uint32_t waited = 0; bleRadio.linkIsUp(); waited += BLE_LINK_CHECK_INTERVAL_MS) {
+        if (waited >= BLE_LINK_CLOSE_TIMEOUT_MS)
+            return false;
+        pause(BLE_LINK_CHECK_INTERVAL_MS);
+    }
+    return true;
 }
 
 // ---[LED Stuff]------------------------------------------------------------
@@ -287,6 +301,7 @@ void Bridge::loop() {
                         greenLedOn(500);
                         if (statusUpdated) {
                             publishState();
+                            restartWhenBleStackIsUnusable();
                         }
                     }
                 }
@@ -303,6 +318,14 @@ void Bridge::loop() {
         finishCommandWhenAnswered();
 
     board.feedWatchdog();
+}
+
+// The restart waits for the result of the session to be published, so it is not lost.
+void Bridge::restartWhenBleStackIsUnusable() {
+    if (!bleStackUnusable)
+        return;
+    Log::line("# BLE: link did not close, restarting");
+    board.restart();
 }
 
 void Bridge::startNextCommand() {
@@ -402,9 +425,16 @@ void Bridge::finishCommandWhenAnswered() {
             clock.delay(100);
             board.yield();
 
-            Log::line("# BLE: De-init BLE device");
-            bleRadio.powerOff();
-            clock.delay(2000);
+            // The BLE stack only cleans up after a link when it handles the disconnect event.
+            // Powering it off before that leaves it unusable until the next boot.
+            if (waitForBleLinkToClose()) {
+                Log::line("# BLE: De-init BLE device");
+                bleRadio.powerOff();
+                clock.delay(2000);
+            } else {
+                Log::line("# BLE: link did not close, restarting once the result is published");
+                bleStackUnusable = true;
+            }
 
             setWifi(true);
 

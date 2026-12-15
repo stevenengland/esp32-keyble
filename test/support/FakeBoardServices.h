@@ -121,9 +121,39 @@ private:
 
 class FakeBleRadio : public BleRadio {
 public:
+    explicit FakeBleRadio(Clock &clock) : clock(clock) {}
+
     bool on = false;
-    void powerOn() override { on = true; }
-    void powerOff() override { on = false; }
+    int linkChecksUntilClosed = 0; // how many checks report the link up; -1 = it never closes
+    int linkChecks = 0;
+    uint32_t firstLinkCheckAt = 0; // clock reading of the first and the last check of this session
+    uint32_t lastLinkCheckAt = 0;
+    int powerOffsWhileLinkUp = 0;
+
+    void powerOn() override {
+        on = true;
+        linkChecks = 0;
+    }
+
+    void powerOff() override {
+        if (linkIsUpNow())
+            powerOffsWhileLinkUp++;
+        on = false;
+    }
+
+    bool linkIsUp() override {
+        if (linkChecks == 0)
+            firstLinkCheckAt = clock.millis();
+        lastLinkCheckAt = clock.millis();
+        bool up = linkIsUpNow();
+        linkChecks++;
+        return up;
+    }
+
+private:
+    bool linkIsUpNow() const { return linkChecksUntilClosed < 0 || linkChecks < linkChecksUntilClosed; }
+
+    Clock &clock;
 };
 
 // Mirrors the task watchdog: once armed, it records the longest time the board

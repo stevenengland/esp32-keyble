@@ -38,6 +38,8 @@ private:
     void enqueueCommand(char command);
     void startNextCommand();
     void finishCommandWhenAnswered();
+    bool waitForBleLinkToClose();
+    void restartWhenBleStackIsUnusable();
     void allLedsOff();
     void redLedOn(int duration);
     void greenLedOn(int duration);
@@ -57,6 +59,8 @@ private:
     bool waitForAnswer = false;
     // The queued toggle's lock state was unknown, so a status session was run in front of it.
     bool toggleAskedForStatus = false;
+    // A BLE link stayed open, so the BLE stack cannot be used again before the next boot.
+    bool bleStackUnusable = false;
     uint32_t starttime = 0;
     int status = 0;
 };

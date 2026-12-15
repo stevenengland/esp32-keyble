@@ -84,6 +84,15 @@ public:
     Log::line("# BLE: Power Settings: ADV/SCAN/DEFAULT -- " + Log::decimal(pwrAdv) + "/" + Log::decimal(pwrScan) + "/" + Log::decimal(pwrDef));
   }
   void powerOff() override { NimBLEDevice::deinit(false); }
+  bool linkIsUp() override
+  {
+    for (NimBLEClient *client : *NimBLEDevice::getClientList())
+    {
+      if (client->isConnected())
+        return true;
+    }
+    return false;
+  }
 };
 
 class Esp32Board : public Board
