@@ -22,6 +22,10 @@ const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
 const uint32_t MQTT_RETRY_INTERVAL_MS = 5000;
 
+bool isKnownLockState(int status) {
+    return status == 2 || status == 3 || status == 4; // unlocked, locked, open
+}
+
 std::string lockStatusName(int status) {
     if (status == 1)
         return "moving";
@@ -231,8 +235,25 @@ void Bridge::loop() {
 }
 
 void Bridge::startNextCommand() {
-    const char command = pendingCommands.front();
+    char command = pendingCommands.front();
     pendingCommands.pop_front();
+
+    // A toggle needs to know the lock state. If it is not known, a status session runs first
+    // and the toggle follows right after it. If the lock still does not tell (it is moving or
+    // out of reach), the toggle ends here: that status session already published the outcome.
+    if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
+        if (toggleAskedForStatus) {
+            toggleAskedForStatus = false;
+            Log::line("# Toggle: lock state still unknown (" + lockStatusName(status) + "), nothing to toggle");
+            return;
+        }
+        Log::line("# Toggle: lock state unknown, asking the lock first");
+        toggleAskedForStatus = true;
+        pendingCommands.push_front(COMMAND_TOGGLE);
+        command = COMMAND_STATUS;
+    } else if (command == COMMAND_TOGGLE) {
+        toggleAskedForStatus = false;
+    }
 
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
     Log::line("# MQTT: Reset /command before executing command.");
@@ -263,12 +284,10 @@ void Bridge::startNextCommand() {
         keyble.updateInfo();
     } else if (command == COMMAND_TOGGLE) {
         Log::line("*** toggle ***");
-        if ((status == 2) || (status == 4)) {
-            keyble.lock();
-        }
-        if (status == 3) {
+        if (status == 3)
             keyble.unlock();
-        }
+        else
+            keyble.lock();
     } else if (command == COMMAND_PAIR) {
         Log::line("*** pair ***");
         // Pairing is not implemented yet: only the key card data format is checked.
@@ -288,9 +307,12 @@ void Bridge::finishCommandWhenAnswered() {
 
     if ((keyble._LockStatus != -1) || timeout) {
         if (keyble._LockStatus == 1) {
-            if (timeout) {
+            // A status request for a toggle does not wait for the lock to stop moving:
+            // the toggle is dropped and the user can try again.
+            if (timeout || toggleAskedForStatus) {
                 finished = true;
-                Log::line("# BLE: !!! Lockstatus 1 - timeout !!!");
+                if (timeout)
+                    Log::line("# BLE: !!! Lockstatus 1 - timeout !!!");
             }
         } else if (keyble._LockStatus == -1) {
             if (timeout) {

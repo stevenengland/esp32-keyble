@@ -54,6 +54,8 @@ private:
     bool wifiActive = false;
     bool statusUpdated = false;
     bool waitForAnswer = false;
+    // The queued toggle's lock state was unknown, so a status session was run in front of it.
+    bool toggleAskedForStatus = false;
     uint32_t starttime = 0;
     int status = 0;
 };
