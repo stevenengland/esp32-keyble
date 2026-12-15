@@ -40,6 +40,14 @@ public:
         }
     }
 
+    // The network goes away on its own; the radio stays enabled.
+    void dropConnection() {
+        if (connected)
+            drops++;
+        connected = false;
+        joining = false;
+    }
+
     int rssi() override { return -60; }
     std::string ssid() override { return "test-network"; }
     std::string localIp() override { return "192.168.0.50"; }
@@ -53,19 +61,25 @@ private:
 // MQTT session over FakeWifi: it drops when WiFi goes away.
 class FakeMqtt : public MqttConnection {
 public:
-    explicit FakeMqtt(FakeWifi &wifi) : wifi(wifi) {}
+    FakeMqtt(FakeWifi &wifi, Clock &clock) : wifi(wifi), clock(clock) {}
 
     std::vector<std::pair<std::string, std::string>> published;
     std::vector<std::string> subscriptions;
 
     int connectFailures = 0; // connect() attempts that fail before one may succeed
     int connectAttempts = 0;
+    std::vector<uint32_t> attemptTimes; // clock reading of every connect() attempt
+    int failureState = -2; // PubSubClient state code reported after a failed connect
+    int dropWifiAfterAttempts = -1; // WiFi goes away once this many attempts were made; -1 = never
 
     // The broker connection is lost while WiFi stays up.
     void dropSession() { session = false; }
 
     bool connect() override {
         connectAttempts++;
+        attemptTimes.push_back(clock.millis());
+        if (connectAttempts == dropWifiAfterAttempts)
+            wifi.dropConnection();
         if (connectFailures > 0) {
             connectFailures--;
             return false;
@@ -81,7 +95,7 @@ public:
         return session;
     }
 
-    int state() override { return session ? 0 : -2; }
+    int state() override { return session ? 0 : failureState; }
     void subscribe(const std::string &topic) override { subscriptions.push_back(topic); }
 
     void publish(const std::string &topic, const std::string &message) override {
@@ -100,6 +114,7 @@ public:
 
 private:
     FakeWifi &wifi;
+    Clock &clock;
     bool session = false;
     int sessionWifiDrops = 0;
 };

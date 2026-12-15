@@ -14,6 +14,10 @@ const std::string TOPIC = "home/door";
 const std::string LOCK_ADDRESS = "00:1a:22:aa:bb:cc";
 const std::string USER_KEY = "00112233445566778899aabbccddeeff";
 const uint32_t WATCHDOG_PERIOD_MS = 20000; // WDT_TIMEOUT in src/main.cpp
+const uint32_t SECOND_MS = 1000;
+const uint32_t MQTT_LAST_RESORT_MS = 30 * 60 * SECOND_MS;
+const int FAILS_FOREVER = 1000000;
+const uint32_t RUNAWAY_MS = 24 * 60 * 60 * SECOND_MS; // a bridge still waiting after a virtual day is stuck
 
 uint32_t nextRandom = 0;
 uint32_t countingRandom() {
@@ -25,7 +29,7 @@ struct BridgeOnFakeBoard {
     FakeClock clock;
     FakeSmartLock lock{LOCK_ADDRESS, USER_KEY, &clock};
     FakeWifi wifi;
-    FakeMqtt mqtt{wifi};
+    FakeMqtt mqtt{wifi, clock};
     FakeBleRadio radio;
     FakeBoard board{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
@@ -34,6 +38,8 @@ struct BridgeOnFakeBoard {
     BridgeOnFakeBoard() {
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
+            if (clock.millis() > RUNAWAY_MS)
+                TEST_FAIL_MESSAGE("the bridge is still waiting after a virtual day");
             keyble.poll();
             lock.deliverEvents();
         };
@@ -334,6 +340,191 @@ void test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed() {
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
 }
 
+bool contains(const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
+}
+
+// Gap in seconds between connect attempt n and n + 1.
+uint32_t gapAfterAttemptSeconds(const FakeMqtt &mqtt, size_t n) {
+    return (mqtt.attemptTimes.at(n + 1) - mqtt.attemptTimes.at(n)) / SECOND_MS;
+}
+
+void test_mqtt_retries_back_off_from_5_seconds_up_to_60_seconds() {
+    // Given a running bridge that loses the broker for 8 attempts
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.attemptTimes.clear();
+    board.mqtt.connectFailures = 8;
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then the waits between attempts double from 5 s and stay at 60 s
+    const uint32_t expectedSeconds[] = {5, 10, 20, 40, 60, 60, 60, 60};
+    for (size_t i = 0; i < 8; i++)
+        TEST_ASSERT_EQUAL_UINT32(expectedSeconds[i], gapAfterAttemptSeconds(board.mqtt, i));
+}
+
+void test_mqtt_backoff_starts_over_after_a_successful_connect() {
+    // Given a running bridge that already needed a long backoff once
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 4;
+    board.bridge.loop();
+    TEST_ASSERT_TRUE(board.mqtt.connected());
+
+    // When the broker is lost again and the first retry fails
+    board.mqtt.dropSession();
+    board.mqtt.attemptTimes.clear();
+    board.mqtt.connectFailures = 1;
+    board.bridge.loop();
+
+    // Then the retry comes after 5 s again
+    TEST_ASSERT_EQUAL_UINT32(5, gapAfterAttemptSeconds(board.mqtt, 0));
+}
+
+void test_mqtt_failure_is_logged_in_plain_words() {
+    // Given a broker that refuses the bridge's credentials
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 1;
+    board.mqtt.failureState = 4;
+    std::string log;
+    Log::setSink([&](const std::string &text) { log += text; });
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then the log says what went wrong, not only the code
+    TEST_ASSERT_TRUE(contains(log, "bad credentials"));
+    TEST_ASSERT_TRUE(contains(log, "rc=4"));
+}
+
+void test_mqtt_failure_to_reach_the_broker_is_logged_as_a_network_problem() {
+    // Given a broker the bridge cannot reach (network or TLS)
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 1;
+    board.mqtt.failureState = -2;
+    std::string log;
+    Log::setSink([&](const std::string &text) { log += text; });
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then the log points at the network or TLS connection
+    TEST_ASSERT_TRUE(contains(log, "network/TLS"));
+}
+
+void test_wifi_loss_during_mqtt_retries_returns_to_the_wifi_reconnect() {
+    // Given a running bridge whose broker is down and whose WiFi goes away during the retries
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = FAILS_FOREVER;
+    board.mqtt.dropWifiAfterAttempts = board.mqtt.connectAttempts + 2;
+    int attemptsBefore = board.mqtt.connectAttempts;
+
+    // When the bridge tries to reconnect
+    board.bridge.loop();
+
+    // Then it stops retrying the broker while WiFi is gone
+    TEST_ASSERT_EQUAL(2, board.mqtt.connectAttempts - attemptsBefore);
+    TEST_ASSERT_FALSE(board.wifi.isConnected());
+
+    // And when WiFi is back and the broker is up again, the next loops restore both
+    board.wifi.checksUntilConnected = 0;
+    board.mqtt.connectFailures = 0;
+    board.runUntil([&] { return board.mqtt.connected(); });
+    TEST_ASSERT_TRUE(board.wifi.isConnected());
+    TEST_ASSERT_TRUE(board.mqtt.connected());
+}
+
+void test_wifi_loss_during_mqtt_retries_at_boot_returns_to_the_wifi_connect() {
+    // Given a broker that is down at boot and WiFi that goes away during the retries
+    BridgeOnFakeBoard board;
+    board.mqtt.connectFailures = 2;
+    board.mqtt.dropWifiAfterAttempts = 2;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it rejoined WiFi and connected to the broker
+    TEST_ASSERT_TRUE(board.wifi.isConnected());
+    TEST_ASSERT_TRUE(board.mqtt.connected());
+    TEST_ASSERT_EQUAL(3, board.mqtt.connectAttempts);
+}
+
+void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
+    // Given a running bridge, watched by the watchdog, whose broker never comes back
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.board.armWatchdog();
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = FAILS_FOREVER;
+    uint32_t start = board.clock.millis();
+    std::string log;
+    Log::setSink([&](const std::string &text) { log += text; });
+
+    // When the bridge keeps trying
+    bool restarted = false;
+    try {
+        board.bridge.loop();
+    } catch (const BoardRestarted &) {
+        restarted = true;
+    }
+
+    // Then it restarts deliberately after 30 minutes, saying so, with the watchdog fed throughout
+    uint32_t waited = board.clock.millis() - start;
+    TEST_ASSERT_TRUE(restarted);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(MQTT_LAST_RESORT_MS, waited);
+    TEST_ASSERT_LESS_THAN_UINT32(MQTT_LAST_RESORT_MS + 2 * 60 * SECOND_MS, waited);
+    TEST_ASSERT_TRUE(contains(log, "restart"));
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
+void test_broker_down_at_boot_for_30_minutes_restarts_the_board() {
+    // Given a broker that never answers
+    BridgeOnFakeBoard board;
+    board.mqtt.connectFailures = FAILS_FOREVER;
+
+    // When the bridge boots
+    bool restarted = false;
+    try {
+        board.bridge.begin();
+    } catch (const BoardRestarted &) {
+        restarted = true;
+    }
+
+    // Then the board restarts
+    TEST_ASSERT_TRUE(restarted);
+}
+
+void test_broker_outage_shorter_than_30_minutes_does_not_restart_the_board() {
+    // Given a broker that is back after 29 minutes
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 31; // 5+10+20+40 s, then 27 waits of 60 s: about 28 minutes
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then it is connected again without a restart
+    TEST_ASSERT_TRUE(board.mqtt.connected());
+}
+
 void test_boot_logs_why_the_board_restarted() {
     // Given a board that last restarted because of the task watchdog
     BridgeOnFakeBoard board;
@@ -445,6 +636,15 @@ int main() {
     RUN_TEST(test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset);
     RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);
     RUN_TEST(test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed);
+    RUN_TEST(test_mqtt_retries_back_off_from_5_seconds_up_to_60_seconds);
+    RUN_TEST(test_mqtt_backoff_starts_over_after_a_successful_connect);
+    RUN_TEST(test_mqtt_failure_is_logged_in_plain_words);
+    RUN_TEST(test_mqtt_failure_to_reach_the_broker_is_logged_as_a_network_problem);
+    RUN_TEST(test_wifi_loss_during_mqtt_retries_returns_to_the_wifi_reconnect);
+    RUN_TEST(test_wifi_loss_during_mqtt_retries_at_boot_returns_to_the_wifi_connect);
+    RUN_TEST(test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board);
+    RUN_TEST(test_broker_down_at_boot_for_30_minutes_restarts_the_board);
+    RUN_TEST(test_broker_outage_shorter_than_30_minutes_does_not_restart_the_board);
     RUN_TEST(test_boot_logs_why_the_board_restarted);
     RUN_TEST(test_commands_arriving_back_to_back_all_run_in_order_and_each_result_is_published);
     RUN_TEST(test_status_request_right_after_a_lock_command_does_not_swallow_the_lock_command);

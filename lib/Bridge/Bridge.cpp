@@ -20,7 +20,38 @@ const char COMMAND_PAIR = '6';
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
-const uint32_t MQTT_RETRY_INTERVAL_MS = 5000;
+
+// MQTT reconnect policy: retry with a doubling backoff, and restart the board as a last resort.
+const uint32_t MQTT_RETRY_INITIAL_MS = 5000;
+const uint32_t MQTT_RETRY_MAX_MS = 60000;
+const uint32_t MQTT_WAIT_SLICE_MS = 5000; // feeds the watchdog and checks WiFi this often
+const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
+
+// PubSubClient::state() codes, in words.
+std::string mqttStateName(int state) {
+    switch (state) {
+    case -4:
+        return "connection timeout";
+    case -3:
+        return "connection lost";
+    case -2:
+        return "connect failed, network/TLS problem";
+    case -1:
+        return "disconnected";
+    case 1:
+        return "bad protocol";
+    case 2:
+        return "bad client id";
+    case 3:
+        return "broker unavailable";
+    case 4:
+        return "bad credentials";
+    case 5:
+        return "unauthorized";
+    default:
+        return "unknown state";
+    }
+}
 
 std::string lockStatusName(int status) {
     if (status == 1)
@@ -132,19 +163,57 @@ void Bridge::publishState() {
 }
 
 // ---[MQTT-Setup]--------------------------------------------------------------
-void Bridge::setupMqtt() {
+// Waits in slices that keep the watchdog fed. Returns false as soon as WiFi is gone.
+bool Bridge::waitWhileWifiIsUp(uint32_t ms) {
+    while (ms > 0) {
+        uint32_t slice = ms < MQTT_WAIT_SLICE_MS ? ms : MQTT_WAIT_SLICE_MS;
+        pause(slice);
+        ms -= slice;
+        if (!wifi.isConnected())
+            return false;
+    }
+    return true;
+}
+
+// Connects to the broker, retrying with a growing backoff. Returns false when WiFi was lost
+// meanwhile: the caller then has to rejoin WiFi first. Restarts the board when the broker
+// stays unreachable for MQTT_LAST_RESORT_RESTART_MS although WiFi is up.
+bool Bridge::setupMqtt() {
+    uint32_t retryDelay = MQTT_RETRY_INITIAL_MS;
+    uint32_t firstFailureAt = 0;
+    bool failedBefore = false;
     while (!mqtt.connected()) { // Loop until we're reconnected to the MQTT server
+        if (!wifi.isConnected()) {
+            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            return false;
+        }
         Log::line("# MQTT: Connect to MQTT-Broker... ");
         if (mqtt.connect()) {
             Log::line("# MQTT: Connected!");
             std::string topic = config.mqttTopic + MQTT_SUB;
             mqtt.subscribe(topic);
             Log::line("# MQTT: Subscribed to topic: " + topic);
-        } else {
-            Log::line("# MQTT: !!! error, rc=" + Log::decimal(mqtt.state()));
-            pause(MQTT_RETRY_INTERVAL_MS);
+            return true;
         }
+
+        int state = mqtt.state();
+        Log::line("# MQTT: !!! error, " + mqttStateName(state) + " (rc=" + Log::decimal(state) + ")");
+        if (!failedBefore) {
+            failedBefore = true;
+            firstFailureAt = clock.millis();
+        }
+        if (clock.millis() - firstFailureAt >= MQTT_LAST_RESORT_RESTART_MS) {
+            Log::line("# MQTT: !!! broker unreachable for 30 minutes although WiFi is up, restarting the board");
+            board.restart();
+        }
+        Log::line("# MQTT: retry in " + Log::decimal(retryDelay / 1000) + " s");
+        if (!waitWhileWifiIsUp(retryDelay)) {
+            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            return false;
+        }
+        retryDelay = retryDelay * 2 > MQTT_RETRY_MAX_MS ? MQTT_RETRY_MAX_MS : retryDelay * 2;
     }
+    return true;
 }
 
 // ---[Wifi Signalquality]-----------------------------------------------------
@@ -186,8 +255,9 @@ void Bridge::setupWifi() {
 void Bridge::begin() {
     Log::line("---Starting up...---");
     Log::line("# Boot: Reset reason: " + board.resetReason());
-    setupWifi();
-    setupMqtt();
+    do {
+        setupWifi();
+    } while (!setupMqtt());
 
     greenLedOn(500);
 
@@ -209,10 +279,11 @@ void Bridge::loop() {
                 redLedOn(0);
                 if (wifi.isConnected()) {
                     Log::line("# MQTT: Disconnected, reconnect...");
-                    setupMqtt();
-                    greenLedOn(500);
-                    if (statusUpdated) {
-                        publishState();
+                    if (setupMqtt()) {
+                        greenLedOn(500);
+                        if (statusUpdated) {
+                            publishState();
+                        }
                     }
                 }
             } else {
