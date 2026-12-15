@@ -256,6 +256,112 @@ void test_command_after_a_timeout_starts_a_fresh_connection() {
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
 }
 
+// Boots with the lock out of range, so the bridge ends up knowing nothing about the lock ("timeout").
+static void bootWithUnknownLockState(BridgeOnFakeBoard &board) {
+    board.lock.inRange = false;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "timeout"); });
+    board.mqtt.published.clear();
+    board.lock.inRange = true;
+}
+
+void test_toggle_with_unknown_state_unlocks_a_locked_lock() {
+    // Given a bridge that lost track of the lock state, and the lock is back in range and locked
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/state", "unlocked"); });
+
+    // Then the lock is unlocked and that is published
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, board.lock.lockStatus);
+    TEST_ASSERT_EQUAL_STRING("unlocked", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+}
+
+void test_toggle_with_unknown_state_locks_an_unlocked_lock() {
+    // Given a bridge that lost track of the lock state, and the lock is back in range and unlocked
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/state", "locked"); });
+
+    // Then the lock is locked and that is published
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+    TEST_ASSERT_EQUAL_STRING("locked", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+}
+
+void test_toggle_with_unknown_state_locks_an_open_door() {
+    // Given a bridge that lost track of the lock state, and the lock is back in range with its door open
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.lockStatus = FakeSmartLock::STATUS_OPEN;
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/state", "locked"); });
+
+    // Then the lock is locked and that is published
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+    TEST_ASSERT_EQUAL_STRING("locked", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+}
+
+void test_toggle_with_unknown_state_that_stays_unknown_publishes_the_outcome_after_one_timeout() {
+    // Given a bridge that lost track of the lock state, and the lock stays out of range
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.inRange = false;
+    uint32_t start = board.clock.millis();
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/state", "timeout"); });
+
+    // Then "timeout" is published after a single answer timeout, not a second one for a command
+    TEST_ASSERT_EQUAL_STRING("timeout", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+    TEST_ASSERT_TRUE(board.clock.millis() - start < LOCK_TIMEOUT * 2000 + 10000);
+    TEST_ASSERT_TRUE(board.wifi.enabled);
+}
+
+void test_toggle_while_the_lock_is_moving_sends_no_command_and_publishes_moving_promptly() {
+    // Given a bridge that lost track of the lock state, and the lock reports that it is moving
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.lockStatus = 1;
+    uint32_t start = board.clock.millis();
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then no lock or unlock was sent, "moving" is published and the bridge did not wait for the full timeout
+    TEST_ASSERT_EQUAL(1, board.lock.lockStatus);
+    TEST_ASSERT_EQUAL_STRING("moving", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+    TEST_ASSERT_TRUE(board.clock.millis() - start < 30000);
+    TEST_ASSERT_FALSE(board.radio.on);
+    TEST_ASSERT_TRUE(board.wifi.enabled);
+}
+
+void test_toggle_with_known_state_unlocks_a_locked_lock() {
+    // Given a booted bridge that knows the lock is locked
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "locked"); });
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return board.published("/state", "unlocked"); });
+
+    // Then the lock is unlocked
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, board.lock.lockStatus);
+    TEST_ASSERT_EQUAL_STRING("unlocked", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+}
+
 void test_boot_restarts_the_board_when_wifi_never_connects() {
     // Given a WiFi network that never accepts the bridge
     BridgeOnFakeBoard board;
@@ -441,6 +547,12 @@ int main() {
     RUN_TEST(test_command_that_timed_out_does_not_run_when_the_lock_is_back_in_range);
     RUN_TEST(test_after_a_timeout_the_lock_connection_is_idle_and_no_longer_driven);
     RUN_TEST(test_command_after_a_timeout_starts_a_fresh_connection);
+    RUN_TEST(test_toggle_with_unknown_state_unlocks_a_locked_lock);
+    RUN_TEST(test_toggle_with_unknown_state_locks_an_unlocked_lock);
+    RUN_TEST(test_toggle_with_unknown_state_locks_an_open_door);
+    RUN_TEST(test_toggle_with_unknown_state_that_stays_unknown_publishes_the_outcome_after_one_timeout);
+    RUN_TEST(test_toggle_while_the_lock_is_moving_sends_no_command_and_publishes_moving_promptly);
+    RUN_TEST(test_toggle_with_known_state_unlocks_a_locked_lock);
     RUN_TEST(test_boot_restarts_the_board_when_wifi_never_connects);
     RUN_TEST(test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset);
     RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);
