@@ -39,6 +39,10 @@ scripts/test.ps1 run -e esp32dev  # firmware build
 `scripts/test.sh` does the same from a POSIX shell. CI runs both on every pull
 request.
 
+To check the lock connection on the bench without MQTT, open the serial monitor
+(115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
+command 1 and logs every step. Other commands are not accepted over serial.
+
 Step by step setup:
 
 - Erase the flash first because of SPIFFS usage and maybe stored old WiFi credentials.
