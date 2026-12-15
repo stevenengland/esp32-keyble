@@ -129,6 +129,7 @@ public:
     uint32_t firstLinkCheckAt = 0; // clock reading of the first and the last check of this session
     uint32_t lastLinkCheckAt = 0;
     int powerOffsWhileLinkUp = 0;
+    uint32_t poweredOffAt = 0;
 
     void powerOn() override {
         on = true;
@@ -139,6 +140,7 @@ public:
         if (linkIsUpNow())
             powerOffsWhileLinkUp++;
         on = false;
+        poweredOffAt = clock.millis();
     }
 
     bool linkIsUp() override {

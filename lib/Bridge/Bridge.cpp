@@ -426,12 +426,13 @@ void Bridge::finishCommandWhenAnswered() {
             board.yield();
 
             // The BLE stack only cleans up after a link when it handles the disconnect event.
-            // Powering it off before that leaves it unusable until the next boot.
-            if (waitForBleLinkToClose()) {
-                Log::line("# BLE: De-init BLE device");
-                bleRadio.powerOff();
-                clock.delay(2000);
-            } else {
+            // Powering it off before that leaves it unusable until the next boot. It is powered off
+            // anyway, so it does not share the air and the RAM with WiFi, but then the board restarts.
+            bool linkClosed = waitForBleLinkToClose();
+            Log::line("# BLE: De-init BLE device");
+            bleRadio.powerOff();
+            clock.delay(2000);
+            if (!linkClosed) {
                 Log::line("# BLE: link did not close, restarting once the result is published");
                 bleStackUnusable = true;
             }
