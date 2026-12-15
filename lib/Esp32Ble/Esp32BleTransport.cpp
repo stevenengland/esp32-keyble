@@ -55,7 +55,10 @@ void Esp32BleTransport::setListener(BleTransportListener *newListener) {
 void Esp32BleTransport::startScan(uint32_t durationSeconds) {
     NimBLEScan *scan = NimBLEDevice::getScan();
     scan->setAdvertisedDeviceCallbacks(this);
-    scan->setActiveScan(true);
+    // Passive: the lock's address and RSSI are in its advertisement. With an active scan,
+    // NimBLE holds a connectable advertisement back until the scan response arrives, and
+    // at a weak signal that response is often lost, so the lock showed up late or not at all.
+    scan->setActiveScan(false);
     scan->setInterval(SCAN_INTERVAL_MS);
     scan->setWindow(SCAN_WINDOW_MS);
     if (!scan->start(durationSeconds, onScanEnded, false))
