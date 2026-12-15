@@ -1,16 +1,25 @@
 #ifndef ESP32_BLE_TRANSPORT_H
 #define ESP32_BLE_TRANSPORT_H
 
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/timers.h>
 #include "BleTransport.h"
 
-// BleTransport on the ESP32 BLE Arduino library. Only one instance may exist:
-// the library's notify callback is a plain function.
+// BleTransport on the NimBLE-Arduino library. Only one instance may exist: the
+// library's notify callback is a plain function.
+//
+// The BLE stack is started and stopped by the caller (NimBLEDevice::init/deinit)
+// around every command, so this class only touches the stack while it is up.
+// Every blocking step has a time limit: connect() gives up after
+// CONNECT_TIMEOUT_SECONDS, and a stalled service discovery is cut short by
+// dropping the link after DISCOVERY_TIMEOUT_MS.
 class Esp32BleTransport : public BleTransport,
-                          public BLEAdvertisedDeviceCallbacks,
-                          public BLEClientCallbacks {
+                          public NimBLEAdvertisedDeviceCallbacks,
+                          public NimBLEClientCallbacks {
 public:
     Esp32BleTransport();
+    ~Esp32BleTransport() override;
 
     void setListener(BleTransportListener *listener) override;
     void startScan(uint32_t durationSeconds) override;
@@ -20,18 +29,31 @@ public:
     void write(const std::string &fragment) override;
     void disconnect() override;
 
-    void onResult(BLEAdvertisedDevice advertisedDevice) override;
-    void onConnect(BLEClient *client) override;
-    void onDisconnect(BLEClient *client) override;
+    void onResult(NimBLEAdvertisedDevice *advertisedDevice) override;
+    void onConnect(NimBLEClient *client) override;
+    void onDisconnect(NimBLEClient *client) override;
 
 private:
-    static void onNotifyFromLibrary(BLERemoteCharacteristic *characteristic, uint8_t *data, size_t length, bool isNotify);
+    static constexpr uint8_t CONNECT_TIMEOUT_SECONDS = 5;
+    static constexpr uint32_t DISCOVERY_TIMEOUT_MS = 10000;
+
+    static void onNotifyFromLibrary(NimBLERemoteCharacteristic *characteristic, uint8_t *data, size_t length, bool isNotify);
+    static int onGapEvent(struct ble_gap_event *event, void *arg);
+    static void onDiscoveryTimeout(TimerHandle_t timer);
+
+    NimBLEClient *clientForNextConnection();
+    bool discoverLockChannel();
+    void startDiscoveryTimer();
+    void stopDiscoveryTimer();
 
     BleTransportListener *listener = nullptr;
-    BLEScan *bleScan;
-    BLEClient *bleClient;
-    BLERemoteCharacteristic *sendChar = nullptr;
-    BLERemoteCharacteristic *recvChar = nullptr;
+    NimBLEClient *bleClient = nullptr;
+    NimBLERemoteCharacteristic *sendChar = nullptr;
+    NimBLERemoteCharacteristic *recvChar = nullptr;
+    TimerHandle_t discoveryTimer;
+    // The stack forgets GAP listeners whenever it restarts, so this is registered
+    // again on every connect().
+    ble_gap_event_listener gapListener = {};
 };
 
 #endif // ESP32_BLE_TRANSPORT_H

@@ -5,7 +5,8 @@
 #include "WiFi.h"
 #include "PubSubClient.h"
 #include <esp_wifi.h>
-#include <BLEDevice.h>
+#include <esp_bt.h>
+#include <NimBLEDevice.h>
 #include "secrets.h"
 #include <esp_task_wdt.h>
 #include <esp_system.h>
@@ -71,7 +72,7 @@ class Esp32BleRadio : public BleRadio
 public:
   void powerOn() override
   {
-    BLEDevice::init("");
+    NimBLEDevice::init("");
     // Bluetooth - Set and output power parameter
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BlePowerValue);
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, BlePowerValue);
@@ -82,7 +83,7 @@ public:
     // all should show index7, aka +9dbm
     Log::line("# BLE: Power Settings: ADV/SCAN/DEFAULT -- " + Log::decimal(pwrAdv) + "/" + Log::decimal(pwrScan) + "/" + Log::decimal(pwrDef));
   }
-  void powerOff() override { BLEDevice::deinit(false); }
+  void powerOff() override { NimBLEDevice::deinit(false); }
 };
 
 class Esp32Board : public Board
