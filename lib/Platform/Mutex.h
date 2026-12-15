@@ -18,4 +18,23 @@ private:
     void *handle;
 };
 
+// Holds a Mutex for one scope, if it could be taken. Only a lock that was
+// really taken is given back.
+class MutexLock {
+public:
+    MutexLock(Mutex &mutex, uint32_t timeoutMs) : mutex(mutex), held(mutex.take(timeoutMs)) {}
+    ~MutexLock() {
+        if (held)
+            mutex.give();
+    }
+    MutexLock(const MutexLock &) = delete;
+    MutexLock &operator=(const MutexLock &) = delete;
+
+    bool isHeld() const { return held; }
+
+private:
+    Mutex &mutex;
+    bool held;
+};
+
 #endif // PLATFORM_MUTEX_H

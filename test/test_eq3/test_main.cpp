@@ -252,6 +252,23 @@ void test_fragment_is_written_again_until_the_lock_answers() {
     TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
 }
 
+void test_advertisement_arriving_after_the_session_ended_is_ignored() {
+    // Given a scan whose advertisement is still on its way when the session ends
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.updateInfo();
+    keyble.endSession();
+
+    // When the stale advertisement is delivered and the worker keeps polling
+    radio.deliverEvents();
+    runUntil(keyble, radio, clock, [] { return false; }, 1000);
+
+    // Then the lock is neither connected to nor driven
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+    TEST_ASSERT_EQUAL(0, radio.connectAttempts);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -267,5 +284,6 @@ int main() {
     RUN_TEST(test_fragment_the_lock_never_received_is_written_again_after_5_seconds);
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
     RUN_TEST(test_fragment_is_written_again_until_the_lock_answers);
+    RUN_TEST(test_advertisement_arriving_after_the_session_ended_is_ignored);
     return UNITY_END();
 }

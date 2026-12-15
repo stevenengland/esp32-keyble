@@ -39,11 +39,14 @@ public:
     // A status reply carries 8 payload bytes in one fragment; every extra
     // fragment adds 15 more, as the protocol pads secure payloads to 8 + 15n.
     int statusReplyFragments = 1;
+    // The lock advertises but refuses the connection (e.g. it is busy with another client).
+    bool acceptsConnections = true;
 
     // --- what the client did
     std::vector<std::string> received;
     std::vector<std::string> fragmentAcks;
     int scans = 0;
+    int connectAttempts = 0;
 
     void deliverEvents() {
         while (!pending.empty()) {
@@ -65,7 +68,8 @@ public:
     void stopScan() override {}
 
     bool connect(const std::string &target) override {
-        if (!inRange || target != address)
+        connectAttempts++;
+        if (!inRange || !acceptsConnections || target != address)
             return false;
         connected = true;
         listener->onConnected();
