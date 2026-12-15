@@ -30,7 +30,7 @@ struct BridgeOnFakeBoard {
     FakeSmartLock lock{LOCK_ADDRESS, USER_KEY, &clock};
     FakeWifi wifi;
     FakeMqtt mqtt{wifi, clock};
-    FakeBleRadio radio;
+    FakeBleRadio radio{clock};
     FakeBoard board{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
     Bridge bridge{{TOPIC, ""}, wifi, mqtt, radio, board, clock, keyble};
@@ -724,6 +724,67 @@ void test_identical_commands_waiting_back_to_back_are_answered_once() {
     TEST_ASSERT_EQUAL(1, board.publishedOn("/state").size());
 }
 
+void test_radio_is_powered_off_once_a_slow_link_has_closed() {
+    // Given a lock whose link takes 4 s to close (supervision timeout at a weak signal),
+    // and a watchdog that is watching
+    BridgeOnFakeBoard board;
+    board.radio.linkChecksUntilClosed = 40; // one check per 100 ms
+    board.bridge.begin();
+    board.board.armWatchdog();
+
+    // When the boot status request completes
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the radio was powered off only after the link was down, the board was not restarted,
+    // and the watchdog never ran out
+    TEST_ASSERT_FALSE(board.radio.on);
+    TEST_ASSERT_EQUAL(0, board.radio.powerOffsWhileLinkUp);
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
+void test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_after_the_result_is_published() {
+    // Given a lock whose link never closes
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    board.radio.linkChecksUntilClosed = -1;
+    board.bridge.begin();
+
+    // When the boot status request completes
+    bool restarted = false;
+    try {
+        board.runUntil([&] { return false; });
+    } catch (const BoardRestarted &) {
+        restarted = true;
+    }
+
+    // Then the result reached MQTT, the radio was powered off after the bounded wait
+    // (WiFi must not share the air with a stuck BLE stack), and the board restarted
+    TEST_ASSERT_TRUE(restarted);
+    TEST_ASSERT_TRUE(board.published("/state", "locked"));
+    TEST_ASSERT_FALSE(board.radio.on);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(board.radio.lastLinkCheckAt, board.radio.poweredOffAt);
+}
+
+void test_the_wait_for_the_link_to_close_is_bounded_and_keeps_the_watchdog_fed() {
+    // Given a lock whose link never closes, and a watchdog that is watching
+    BridgeOnFakeBoard board;
+    board.radio.linkChecksUntilClosed = -1;
+    board.bridge.begin();
+    board.board.armWatchdog();
+
+    // When the boot status request completes and the bridge gives up on the link
+    try {
+        board.runUntil([&] { return false; });
+    } catch (const BoardRestarted &) {
+    }
+
+    // Then it waited about 6 s for the link, and the watchdog never ran out meanwhile
+    uint32_t waitedMs = board.radio.lastLinkCheckAt - board.radio.firstLinkCheckAt;
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(6000, waitedMs);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(7000, waitedMs);
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -762,5 +823,8 @@ int main() {
     RUN_TEST(test_status_request_right_after_a_lock_command_does_not_swallow_the_lock_command);
     RUN_TEST(test_command_arriving_while_the_lock_is_being_talked_to_runs_after_it);
     RUN_TEST(test_identical_commands_waiting_back_to_back_are_answered_once);
+    RUN_TEST(test_radio_is_powered_off_once_a_slow_link_has_closed);
+    RUN_TEST(test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_after_the_result_is_published);
+    RUN_TEST(test_the_wait_for_the_link_to_close_is_bounded_and_keeps_the_watchdog_fed);
     return UNITY_END();
 }

@@ -33,6 +33,9 @@ public:
     virtual ~BleRadio() = default;
     virtual void powerOn() = 0;
     virtual void powerOff() = 0;
+    // True while a BLE connection is still established (or still closing).
+    // The stack must not be powered off while it is: see Bridge::finishCommandWhenAnswered.
+    virtual bool linkIsUp() = 0;
 };
 
 class Board {
