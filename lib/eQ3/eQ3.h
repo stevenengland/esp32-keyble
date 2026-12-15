@@ -60,6 +60,9 @@ public:
     void disconnect();
     void updateInfo();
     void toggle();
+    // Drops everything queued for the current command, so a command that was
+    // given up on can never run on a later connection.
+    void abandonPendingCommands();
     void setOnStatusChange(std::function<void(LockStatus)> cb);
     // Advances the connection state machine; the board calls it from a worker task.
     bool poll();

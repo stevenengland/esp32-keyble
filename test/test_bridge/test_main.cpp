@@ -163,6 +163,27 @@ void test_lock_out_of_range_is_published_as_timeout() {
     TEST_ASSERT_EQUAL_STRING("timeout", board.mqtt.lastPublished(TOPIC + "/state").c_str());
 }
 
+void test_command_that_timed_out_does_not_run_when_the_lock_is_back_in_range() {
+    // Given a booted bridge whose "open" command timed out because the lock was out of range
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "locked"); });
+    board.lock.inRange = false;
+    board.bridge.onMqttMessage("4");
+    board.runUntil([&] { return board.published("/state", "timeout"); });
+    board.lock.inRange = true;
+    board.mqtt.published.clear();
+
+    // When "1" (status) arrives once the lock is back in range
+    board.bridge.onMqttMessage("1");
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the status is answered and the abandoned "open" never ran
+    TEST_ASSERT_EQUAL_STRING("locked", board.mqtt.lastPublished(TOPIC + "/state").c_str());
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+}
+
 void test_boot_restarts_the_board_when_wifi_never_connects() {
     // Given a WiFi network that never accepts the bridge
     BridgeOnFakeBoard board;
@@ -264,6 +285,7 @@ int main() {
     RUN_TEST(test_wifi_is_off_while_the_bridge_talks_to_the_lock);
     RUN_TEST(test_after_a_command_ble_is_off_and_wifi_is_back_on);
     RUN_TEST(test_lock_out_of_range_is_published_as_timeout);
+    RUN_TEST(test_command_that_timed_out_does_not_run_when_the_lock_is_back_in_range);
     RUN_TEST(test_boot_restarts_the_board_when_wifi_never_connects);
     RUN_TEST(test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset);
     RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);
