@@ -42,6 +42,7 @@ public:
     virtual void restart() = 0; // does not return on the board
     virtual void feedWatchdog() = 0;
     virtual void yield() = 0;
+    virtual std::string resetReason() = 0; // why the board last restarted, as readable text
 };
 
 #endif // BRIDGE_PORTS_H

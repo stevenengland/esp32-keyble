@@ -12,6 +12,7 @@ namespace {
 const std::string TOPIC = "home/door";
 const std::string LOCK_ADDRESS = "00:1a:22:aa:bb:cc";
 const std::string USER_KEY = "00112233445566778899aabbccddeeff";
+const uint32_t WATCHDOG_PERIOD_MS = 20000; // WDT_TIMEOUT in src/main.cpp
 
 uint32_t nextRandom = 0;
 uint32_t countingRandom() {
@@ -25,7 +26,7 @@ struct BridgeOnFakeBoard {
     FakeWifi wifi;
     FakeMqtt mqtt{wifi};
     FakeBleRadio radio;
-    FakeBoard board;
+    FakeBoard board{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
     Bridge bridge{{TOPIC, ""}, wifi, mqtt, radio, board, clock, keyble};
 
@@ -58,7 +59,9 @@ void setUp() {
     nextRandom = 0;
 }
 
-void tearDown() {}
+void tearDown() {
+    Log::setSink(nullptr);
+}
 
 void test_boot_publishes_the_lock_state_battery_and_signal() {
     // Given a locked lock with a good battery in range
@@ -177,6 +180,81 @@ void test_boot_restarts_the_board_when_wifi_never_connects() {
     TEST_ASSERT_TRUE(restarted);
 }
 
+void test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset() {
+    // Given a running bridge, watched by the watchdog, that then loses WiFi for good
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.board.armWatchdog();
+    board.wifi.setEnabled(false);
+    board.wifi.checksUntilConnected = -1;
+
+    // When the bridge tries to reconnect
+    bool restarted = false;
+    try {
+        board.bridge.loop();
+    } catch (const BoardRestarted &) {
+        restarted = true;
+    }
+
+    // Then it gives up with a deliberate restart, and the watchdog was fed in time
+    TEST_ASSERT_TRUE(restarted);
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
+void test_wifi_outage_longer_than_the_watchdog_period_is_survived() {
+    // Given a running bridge, watched by the watchdog, whose WiFi is back after 30 s
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.board.armWatchdog();
+    board.wifi.setEnabled(false);
+    board.wifi.enabled = true;
+    board.wifi.checksUntilConnected = 60; // one check per 500 ms
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then WiFi is back and the watchdog never ran out
+    TEST_ASSERT_TRUE(board.wifi.isConnected());
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
+void test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed() {
+    // Given a running bridge, watched by the watchdog, that lost the broker for 12 attempts
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.board.armWatchdog();
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 12;
+    int attemptsBefore = board.mqtt.connectAttempts;
+    uint32_t start = board.clock.millis();
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then it connects, waited between the retries and fed the watchdog meanwhile
+    TEST_ASSERT_TRUE(board.mqtt.connected());
+    TEST_ASSERT_EQUAL(13, board.mqtt.connectAttempts - attemptsBefore);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(12 * 1000, board.clock.millis() - start);
+    TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+}
+
+void test_boot_logs_why_the_board_restarted() {
+    // Given a board that last restarted because of the task watchdog
+    BridgeOnFakeBoard board;
+    board.board.reasonForLastRestart = "task watchdog";
+    std::string log;
+    Log::setSink([&](const std::string &text) { log += text; });
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the reset reason is in the log
+    TEST_ASSERT_TRUE(log.find("Reset reason: task watchdog") != std::string::npos);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -187,5 +265,9 @@ int main() {
     RUN_TEST(test_after_a_command_ble_is_off_and_wifi_is_back_on);
     RUN_TEST(test_lock_out_of_range_is_published_as_timeout);
     RUN_TEST(test_boot_restarts_the_board_when_wifi_never_connects);
+    RUN_TEST(test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset);
+    RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);
+    RUN_TEST(test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed);
+    RUN_TEST(test_boot_logs_why_the_board_restarted);
     return UNITY_END();
 }

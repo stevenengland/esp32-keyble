@@ -24,6 +24,7 @@ public:
     void onMqttMessage(const std::string &payload);
 
 private:
+    void pause(uint32_t ms);
     void setupWifi();
     void setupMqtt();
     void setWifi(bool active);

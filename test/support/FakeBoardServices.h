@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 #include "BridgePorts.h"
+#include "Clock.h"
 
 // Thrown by FakeBoard::restart(): on the board, restart() never returns.
 struct BoardRestarted {};
@@ -57,7 +58,18 @@ public:
     std::vector<std::pair<std::string, std::string>> published;
     std::vector<std::string> subscriptions;
 
+    int connectFailures = 0; // connect() attempts that fail before one may succeed
+    int connectAttempts = 0;
+
+    // The broker connection is lost while WiFi stays up.
+    void dropSession() { session = false; }
+
     bool connect() override {
+        connectAttempts++;
+        if (connectFailures > 0) {
+            connectFailures--;
+            return false;
+        }
         session = wifi.isConnected();
         sessionWifiDrops = wifi.drops;
         return session;
@@ -99,11 +111,16 @@ public:
     void powerOff() override { on = false; }
 };
 
+// Mirrors the task watchdog: once armed, it records the longest time the board
+// went without being fed.
 class FakeBoard : public Board {
 public:
+    explicit FakeBoard(Clock &clock) : clock(clock) {}
+
     bool red = false;
     bool green = false;
     int watchdogFeeds = 0;
+    std::string reasonForLastRestart = "power-on";
 
     void setLeds(bool redOn, bool greenOn) override {
         red = redOn;
@@ -111,8 +128,31 @@ public:
     }
 
     void restart() override { throw BoardRestarted(); }
-    void feedWatchdog() override { watchdogFeeds++; }
+
+    void feedWatchdog() override {
+        watchdogFeeds++;
+        longestGap = longestUnfedMs();
+        lastFeed = clock.millis();
+    }
+
     void yield() override {}
+    std::string resetReason() override { return reasonForLastRestart; }
+
+    void armWatchdog() {
+        lastFeed = clock.millis();
+        longestGap = 0;
+    }
+
+    // Longest unfed stretch since the watchdog was armed, up to now.
+    uint32_t longestUnfedMs() {
+        uint32_t current = clock.millis() - lastFeed;
+        return current > longestGap ? current : longestGap;
+    }
+
+private:
+    Clock &clock;
+    uint32_t lastFeed = 0;
+    uint32_t longestGap = 0;
 };
 
 #endif // TEST_SUPPORT_FAKE_BOARD_SERVICES_H
