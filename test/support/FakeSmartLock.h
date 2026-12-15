@@ -28,6 +28,9 @@ public:
     static constexpr uint8_t STATUS_OPEN = 4;
     static constexpr uint8_t BATTERY_OK = 0x01;
     static constexpr uint8_t BATTERY_LOW = 0x81;
+    // The status byte also carries other flags; the real lock reports 0x11 / 0x91 (bit 4 set).
+    static constexpr uint8_t BATTERY_OK_WITH_FLAG = 0x11;
+    static constexpr uint8_t BATTERY_LOW_WITH_FLAG = 0x91;
 
     FakeSmartLock(std::string address, const std::string &userKeyHex, Clock *clock = nullptr)
         : address(address), userKey(hexstring_to_string(userKeyHex)), clock(clock) {}

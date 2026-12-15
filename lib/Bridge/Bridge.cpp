@@ -6,6 +6,7 @@ const std::string MQTT_SUB = "/command";
 const std::string MQTT_PUB = "/state";
 const std::string MQTT_PUB2 = "/task";
 const std::string MQTT_PUB3 = "/battery";
+const uint8_t BATTERY_LOW_FLAG = 0x80;
 const std::string MQTT_PUB4 = "/rssi";
 
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
@@ -105,10 +106,11 @@ void Bridge::publishState() {
 
     publish(MQTT_PUB2, "waiting");
 
-    if (keyble.raw_data.size() > 1 && keyble.raw_data[1] == 0x81)
-        publish(MQTT_PUB3, "false");
-    if (keyble.raw_data.size() > 1 && keyble.raw_data[1] == 0x01)
-        publish(MQTT_PUB3, "true");
+    // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
+    if (keyble.raw_data.size() > 1) {
+        bool batteryLow = (static_cast<uint8_t>(keyble.raw_data[1]) & BATTERY_LOW_FLAG) != 0;
+        publish(MQTT_PUB3, batteryLow ? "false" : "true");
+    }
 
     publish(MQTT_PUB4, Log::decimal(keyble._RSSI));
     Log::line("# MQTT: waiting for command...");

@@ -79,6 +79,32 @@ void test_boot_publishes_the_lock_state_battery_and_signal() {
     TEST_ASSERT_EQUAL_STRING("-72", board.mqtt.lastPublished(TOPIC + "/rssi").c_str());
 }
 
+void test_boot_publishes_a_good_battery_when_other_status_flags_are_set() {
+    // Given a lock that reports a good battery with another flag set, like the real lock
+    BridgeOnFakeBoard board;
+    board.lock.battery = FakeSmartLock::BATTERY_OK_WITH_FLAG;
+
+    // When the bridge boots
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the battery is published as good
+    TEST_ASSERT_EQUAL_STRING("true", board.mqtt.lastPublished(TOPIC + "/battery").c_str());
+}
+
+void test_boot_publishes_a_low_battery_when_other_status_flags_are_set() {
+    // Given a lock that reports a low battery with another flag set
+    BridgeOnFakeBoard board;
+    board.lock.battery = FakeSmartLock::BATTERY_LOW_WITH_FLAG;
+
+    // When the bridge boots
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the battery is published as low
+    TEST_ASSERT_EQUAL_STRING("false", board.mqtt.lastPublished(TOPIC + "/battery").c_str());
+}
+
 void test_boot_publishes_an_rssi_of_minus_100_untruncated() {
     // Given a lock seen at the edge of the range
     BridgeOnFakeBoard board;
@@ -315,6 +341,8 @@ void test_boot_logs_why_the_board_restarted() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
+    RUN_TEST(test_boot_publishes_a_good_battery_when_other_status_flags_are_set);
+    RUN_TEST(test_boot_publishes_a_low_battery_when_other_status_flags_are_set);
     RUN_TEST(test_boot_publishes_an_rssi_of_minus_100_untruncated);
     RUN_TEST(test_lock_command_locks_the_lock_and_publishes_locked);
     RUN_TEST(test_command_clears_the_command_topic_before_it_runs);
