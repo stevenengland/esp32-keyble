@@ -62,6 +62,7 @@ public:
     int connectAttempts = 0;
     int channelAttempts = 0;
     bool isConnected() const { return connected; }
+    bool isScanning() const { return scanning; }
 
     void deliverEvents() {
         if (scanning && clock && clock->millis() >= scanEndsAt) {

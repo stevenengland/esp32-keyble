@@ -33,6 +33,7 @@ class eQ3 : public BleTransportListener {
     void sendCommand(CommandType command);
     void sendPairingRequest(const std::string &cardkey);
     void resetConnection();
+    void applyBleEvents();
     time_t nowSeconds();
     void startScan();
 
@@ -49,7 +50,13 @@ class eQ3 : public BleTransportListener {
 
     time_t lastActivity = 0;
 
-    // Set from the BLE stack's task when a scan ran out; poll() reacts to it.
+    // What the BLE stack's task reports. The callbacks only set these; applyBleEvents()
+    // (worker task, or whoever holds the mutex) acts on them.
+    std::atomic<bool> scanning{false};  // a scan is running and the lock was not heard yet
+    std::atomic<bool> lockSeen{false};
+    std::atomic<int> lockRssi{0};
+    std::atomic<bool> linkUp{false};
+    std::atomic<bool> linkLost{false};
     std::atomic<bool> scanEnded{false};
     std::atomic<int> otherDevicesInScan{0};
 
