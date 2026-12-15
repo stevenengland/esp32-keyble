@@ -71,14 +71,19 @@ bool eQ3::poll() {
             transport.connect(address);
         } else if (state.connectionState == CONNECTING) {
             Log::line("# Connected in tick");
-            transport.openLockChannel();
-            lastActivity = nowSeconds();
-            state.connectionState = CONNECTED;
-            auto queueFunc = queue.find(CONNECTED);
-            if (queueFunc != queue.end()) {
-                auto pendingStep = std::move(queueFunc->second);
-                queue.erase(queueFunc);
-                pendingStep();
+            if (transport.openLockChannel()) {
+                lastActivity = nowSeconds();
+                state.connectionState = CONNECTED;
+                auto queueFunc = queue.find(CONNECTED);
+                if (queueFunc != queue.end()) {
+                    auto pendingStep = std::move(queueFunc->second);
+                    queue.erase(queueFunc);
+                    pendingStep();
+                }
+            } else {
+                Log::line("# Lock channel could not be opened, dropping the connection");
+                resetConnection();
+                transport.disconnect();
             }
         } else {
             sendPendingAcks();

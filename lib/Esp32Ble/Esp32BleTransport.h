@@ -16,7 +16,7 @@ public:
     void startScan(uint32_t durationSeconds) override;
     void stopScan() override;
     bool connect(const std::string &address) override;
-    void openLockChannel() override;
+    bool openLockChannel() override;
     void write(const std::string &fragment) override;
     void disconnect() override;
 

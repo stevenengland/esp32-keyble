@@ -360,6 +360,48 @@ void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
     TEST_ASSERT_EQUAL(1, radio.scans);
 }
 
+void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock() {
+    // Given a lock in range whose service discovery fails
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.channelOpens = false;
+    std::string log;
+    Log::setSink([&](const std::string &text) { log += text; });
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When a status is requested and the connection attempt runs
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [] { return false; }, 10000);
+
+    // Then the link is dropped, the failure is logged and the queued request never reaches the lock
+    TEST_ASSERT_EQUAL(1, radio.channelAttempts);
+    TEST_ASSERT_FALSE(radio.isConnected());
+    TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
+    TEST_ASSERT_TRUE(radio.received.empty());
+    TEST_ASSERT_EQUAL(-1, keyble._LockStatus);
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, log.find("channel"));
+}
+
+void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
+    // Given a failed attempt because service discovery failed
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    radio.channelOpens = false;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [] { return false; }, 10000);
+
+    // When discovery works again and a status is requested
+    radio.channelOpens = true;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; });
+
+    // Then the lock answers
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -381,5 +423,7 @@ int main() {
     RUN_TEST(test_scan_is_started_again_while_the_lock_is_not_found);
     RUN_TEST(test_command_completes_when_the_lock_shows_up_after_a_missed_scan);
     RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
+    RUN_TEST(test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock);
+    RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
     return UNITY_END();
 }
