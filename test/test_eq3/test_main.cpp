@@ -1,5 +1,6 @@
 #include <functional>
 #include <string>
+#include <vector>
 #include <unity.h>
 #include "FakeClock.h"
 #include "FakeSmartLock.h"
@@ -24,10 +25,20 @@ void runUntil(eQ3 &keyble, FakeSmartLock &radio, FakeClock &clock, std::function
         clock.advance(10);
     }
 }
+
+std::vector<std::string> logLines;
+
+bool logged(const std::string &fragment) {
+    for (const std::string &line : logLines)
+        if (line.find(fragment) != std::string::npos)
+            return true;
+    return false;
+}
 } // namespace
 
 void setUp() {
-    Log::setSink([](const std::string &) {});
+    logLines.clear();
+    Log::setSink([](const std::string &text) { logLines.push_back(text); });
     nextRandom = 0;
 }
 
@@ -36,7 +47,7 @@ void tearDown() {}
 void test_status_request_reports_the_lock_status() {
     // Given a locked lock in range
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
@@ -52,7 +63,7 @@ void test_status_request_reports_the_lock_status() {
 void test_status_request_records_the_signal_strength_of_the_lock() {
     // Given a lock in range with a weak signal
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.rssi = -91;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
@@ -68,7 +79,7 @@ void test_status_request_records_the_signal_strength_of_the_lock() {
 void test_status_request_keeps_the_battery_flags() {
     // Given a lock in range with a low battery
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.battery = FakeSmartLock::BATTERY_LOW;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
@@ -84,7 +95,7 @@ void test_status_request_keeps_the_battery_flags() {
 void test_unlock_command_unlocks_the_lock_and_reports_it() {
     // Given a locked lock in range
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.lockStatus = FakeSmartLock::STATUS_LOCKED;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
@@ -101,7 +112,7 @@ void test_unlock_command_unlocks_the_lock_and_reports_it() {
 void test_open_command_opens_the_lock_and_reports_it() {
     // Given a locked lock in range
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
 
@@ -117,7 +128,7 @@ void test_open_command_opens_the_lock_and_reports_it() {
 void test_reply_with_a_wrong_authentication_value_is_ignored() {
     // Given a lock whose replies fail authentication
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.corruptReplyAuth = true;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
@@ -189,7 +200,7 @@ void test_three_fragment_reply_is_acknowledged_fragment_by_fragment() {
 void test_disconnect_closes_the_connection() {
     // Given a connected lock that answered a status request
     FakeClock clock;
-    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble._LockStatus = -1;
     keyble.updateInfo();
@@ -269,6 +280,86 @@ void test_advertisement_arriving_after_the_session_ended_is_ignored() {
     TEST_ASSERT_EQUAL(0, radio.connectAttempts);
 }
 
+void test_scan_that_misses_the_lock_is_logged_with_the_devices_seen() {
+    // Given a lock that is not advertising while three other devices are
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.inRange = false;
+    radio.otherDevices = {"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "aa:aa:aa:aa:aa:03"};
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the first scan runs to its end
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+
+    // Then the log says the lock was not found and how many other devices were heard
+    TEST_ASSERT_TRUE(logged("Lock not found, other devices seen: 3"));
+}
+
+void test_scan_that_hears_nothing_is_logged_as_a_silent_radio() {
+    // Given a lock that is out of range and no other device around
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.inRange = false;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the first scan runs to its end
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+
+    // Then the log shows that no device at all was heard
+    TEST_ASSERT_TRUE(logged("Lock not found, other devices seen: 0"));
+}
+
+void test_scan_is_started_again_while_the_lock_is_not_found() {
+    // Given a lock that is out of range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.inRange = false;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+
+    // When the command stays pending for more than two scan durations
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return false; }, 60000);
+
+    // Then the lock is still being looked for
+    TEST_ASSERT_GREATER_OR_EQUAL(3, radio.scans);
+}
+
+void test_command_completes_when_the_lock_shows_up_after_a_missed_scan() {
+    // Given a lock that is out of range for the first scan
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.inRange = false;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+
+    // When the lock comes into range
+    radio.inRange = true;
+    runUntil(keyble, radio, clock, [&] { return keyble._LockStatus != -1; }, 60000);
+
+    // Then the pending status request is answered
+    TEST_ASSERT_EQUAL(LOCKED, keyble._LockStatus);
+}
+
+void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
+    // Given a lock in range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble._LockStatus = -1;
+
+    // When a status request runs past the length of a scan
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return false; }, 30000);
+
+    // Then no scan is reported as missed and none is started again
+    TEST_ASSERT_FALSE(logged("Lock not found"));
+    TEST_ASSERT_EQUAL(1, radio.scans);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -285,5 +376,10 @@ int main() {
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
     RUN_TEST(test_fragment_is_written_again_until_the_lock_answers);
     RUN_TEST(test_advertisement_arriving_after_the_session_ended_is_ignored);
+    RUN_TEST(test_scan_that_misses_the_lock_is_logged_with_the_devices_seen);
+    RUN_TEST(test_scan_that_hears_nothing_is_logged_as_a_silent_radio);
+    RUN_TEST(test_scan_is_started_again_while_the_lock_is_not_found);
+    RUN_TEST(test_command_completes_when_the_lock_shows_up_after_a_missed_scan);
+    RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
     return UNITY_END();
 }

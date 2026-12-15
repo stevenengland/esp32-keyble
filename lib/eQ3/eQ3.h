@@ -1,6 +1,7 @@
 #ifndef DOOR_OPENER_EQ3_H
 #define DOOR_OPENER_EQ3_H
 
+#include <atomic>
 #include <cstdint>
 #include <ctime>
 #include <functional>
@@ -33,6 +34,7 @@ class eQ3 : public BleTransportListener {
     void sendPairingRequest(const std::string &cardkey);
     void resetConnection();
     time_t nowSeconds();
+    void startScan();
 
     std::queue<eQ3Message::MessageFragment> sendQueue;
     // Acks must not wait behind the unanswered request at the front of sendQueue.
@@ -46,6 +48,10 @@ class eQ3 : public BleTransportListener {
     std::function<uint32_t()> random;
 
     time_t lastActivity = 0;
+
+    // Set from the BLE stack's task when a scan ran out; poll() reacts to it.
+    std::atomic<bool> scanEnded{false};
+    std::atomic<int> otherDevicesInScan{0};
 
     Mutex mutex;
     std::function<void(LockStatus)> onStatusChange;
@@ -71,6 +77,7 @@ public:
     bool poll();
 
     void onDeviceFound(const std::string &address, int rssi) override;
+    void onScanComplete(int devicesSeen) override;
     void onConnected() override;
     void onDisconnected() override;
     void onNotify(const std::string &data) override;

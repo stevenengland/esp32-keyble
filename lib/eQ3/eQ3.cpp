@@ -12,6 +12,7 @@ using namespace std;
 
 #define SEMAPHORE_WAIT_TIME_MS 10000
 #define RESEND_AFTER_SECONDS 5
+#define SCAN_SECONDS 25
 
 // -----------------------------------------------------------------------------
 // --[ctor]---------------------------------------------------------------------
@@ -62,7 +63,10 @@ bool eQ3::poll() {
     //if (state.connectionState == DISCONNECTED)
     //    return false;
     if (mutex.take(0)) {
-        if (state.connectionState == FOUND) {
+        if (state.connectionState == SCANNING && scanEnded) {
+            Log::line("# Lock not found, other devices seen: " + Log::decimal(otherDevicesInScan) + " - scanning again");
+            startScan();
+        } else if (state.connectionState == FOUND) {
             Log::line("# Connecting in tick");
             transport.connect(address);
         } else if (state.connectionState == CONNECTING) {
@@ -102,6 +106,16 @@ void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
 }
 
 // -----------------------------------------------------------------------------
+// --[onScanComplete]----------------------------------------------------------
+// -----------------------------------------------------------------------------
+void eQ3::onScanComplete(int devicesSeen) {
+    if (state.connectionState != SCANNING)
+        return; // the lock was found (or the link is up) - nothing is missed
+    otherDevicesInScan = devicesSeen;
+    scanEnded = true;
+}
+
+// -----------------------------------------------------------------------------
 // --[setOnStatusChange]--------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
@@ -130,8 +144,13 @@ void eQ3::exchangeNonces() {
 // -----------------------------------------------------------------------------
 void eQ3::connect() {
     state.connectionState = SCANNING;
-    transport.startScan(25);
+    startScan();
     Log::line("# Searching ...");
+}
+
+void eQ3::startScan() {
+    scanEnded = false;
+    transport.startScan(SCAN_SECONDS);
 }
 
 // -----------------------------------------------------------------------------

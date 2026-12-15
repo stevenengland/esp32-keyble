@@ -3,6 +3,11 @@
 
 namespace {
 BleTransportListener *notifyListener = nullptr;
+
+// The library takes a plain function pointer for the end of a scan.
+void onScanEnded(BLEScanResults results) {
+    notifyListener->onScanComplete(results.getCount());
+}
 } // namespace
 
 Esp32BleTransport::Esp32BleTransport() {
@@ -22,7 +27,7 @@ void Esp32BleTransport::setListener(BleTransportListener *newListener) {
 }
 
 void Esp32BleTransport::startScan(uint32_t durationSeconds) {
-    bleScan->start(durationSeconds, nullptr, false);
+    bleScan->start(durationSeconds, onScanEnded, false);
 }
 
 void Esp32BleTransport::stopScan() {

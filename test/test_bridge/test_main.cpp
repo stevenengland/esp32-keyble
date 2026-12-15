@@ -22,7 +22,7 @@ uint32_t countingRandom() {
 // A bridge on fake hardware, wired the way src/main.cpp wires the board.
 struct BridgeOnFakeBoard {
     FakeClock clock;
-    FakeSmartLock lock{LOCK_ADDRESS, USER_KEY};
+    FakeSmartLock lock{LOCK_ADDRESS, USER_KEY, &clock};
     FakeWifi wifi;
     FakeMqtt mqtt{wifi};
     FakeBleRadio radio;

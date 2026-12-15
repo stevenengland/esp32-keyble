@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "BleTransport.h"
+#include "Clock.h"
 #include "eQ3_util.h"
 
 // An eQ-3 Smart Lock on the other end of the radio. It speaks the keyble
@@ -18,6 +19,8 @@
 // deliver them; deliverEvents() hands them to the listener. A message longer
 // than one 16-byte fragment is sent fragment by fragment: like the real lock,
 // it holds back the next fragment until the client acknowledged the last one.
+// A scan ends after its duration of the given clock's time (without a clock it
+// never ends).
 class FakeSmartLock : public BleTransport {
 public:
     static constexpr uint8_t STATUS_UNLOCKED = 2;
@@ -26,8 +29,8 @@ public:
     static constexpr uint8_t BATTERY_OK = 0x01;
     static constexpr uint8_t BATTERY_LOW = 0x81;
 
-    FakeSmartLock(std::string address, const std::string &userKeyHex)
-        : address(address), userKey(hexstring_to_string(userKeyHex)) {}
+    FakeSmartLock(std::string address, const std::string &userKeyHex, Clock *clock = nullptr)
+        : address(address), userKey(hexstring_to_string(userKeyHex)), clock(clock) {}
 
     // --- scenario knobs
     bool inRange = true;
@@ -41,6 +44,7 @@ public:
     int statusReplyFragments = 1;
     // The lock advertises but refuses the connection (e.g. it is busy with another client).
     bool acceptsConnections = true;
+    std::vector<std::string> otherDevices; // other advertisers heard on every scan
 
     // --- what the client did
     std::vector<std::string> received;
@@ -49,6 +53,11 @@ public:
     int connectAttempts = 0;
 
     void deliverEvents() {
+        if (scanning && clock && clock->millis() >= scanEndsAt) {
+            scanning = false;
+            int devicesSeen = (int) otherDevices.size() + (inRange ? 1 : 0);
+            later([this, devicesSeen] { listener->onScanComplete(devicesSeen); });
+        }
         while (!pending.empty()) {
             auto event = pending.front();
             pending.pop_front();
@@ -59,13 +68,17 @@ public:
     // --- BleTransport
     void setListener(BleTransportListener *newListener) override { listener = newListener; }
 
-    void startScan(uint32_t) override {
+    void startScan(uint32_t durationSeconds) override {
         scans++;
+        scanning = true;
+        scanEndsAt = (clock ? clock->millis() : 0) + durationSeconds * 1000;
+        for (const std::string &other : otherDevices)
+            later([this, other] { listener->onDeviceFound(other, -80); });
         if (inRange)
             later([this] { listener->onDeviceFound(address, rssi); });
     }
 
-    void stopScan() override {}
+    void stopScan() override { scanning = false; }
 
     bool connect(const std::string &target) override {
         connectAttempts++;
@@ -198,7 +211,10 @@ private:
 
     std::string address;
     std::string userKey;
+    Clock *clock;
     BleTransportListener *listener = nullptr;
+    bool scanning = false;
+    uint32_t scanEndsAt = 0;
     bool connected = false;
     std::deque<std::function<void()>> pending;
     std::deque<std::string> outbox;
