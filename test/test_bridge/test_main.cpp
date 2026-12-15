@@ -184,6 +184,42 @@ void test_command_that_timed_out_does_not_run_when_the_lock_is_back_in_range() {
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
 }
 
+void test_after_a_timeout_the_lock_connection_is_idle_and_no_longer_driven() {
+    // Given a lock that advertises but refuses connections, so the command times out
+    BridgeOnFakeBoard board;
+    board.lock.acceptsConnections = false;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "timeout"); });
+    int attemptsAtTimeout = board.lock.connectAttempts;
+
+    // When the worker keeps running for a while with the BLE radio off
+    board.runUntil([&] { return false; }, 5000);
+
+    // Then the connection is idle and the BLE stack is left alone
+    TEST_ASSERT_EQUAL(DISCONNECTED, board.keyble.state.connectionState);
+    TEST_ASSERT_FALSE(board.radio.on);
+    TEST_ASSERT_EQUAL(attemptsAtTimeout, board.lock.connectAttempts);
+}
+
+void test_command_after_a_timeout_starts_a_fresh_connection() {
+    // Given a command that timed out because the lock refused the connection
+    BridgeOnFakeBoard board;
+    board.lock.acceptsConnections = false;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/state", "timeout"); });
+    board.lock.acceptsConnections = true;
+    int scansAtTimeout = board.lock.scans;
+
+    // When the next command arrives
+    board.bridge.onMqttMessage("3");
+    board.runUntil([&] { return board.published("/state", "locked"); });
+
+    // Then a new scan finds the lock and the command is executed
+    TEST_ASSERT_GREATER_THAN(scansAtTimeout, board.lock.scans);
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, board.lock.lockStatus);
+}
+
 void test_boot_restarts_the_board_when_wifi_never_connects() {
     // Given a WiFi network that never accepts the bridge
     BridgeOnFakeBoard board;
@@ -286,6 +322,8 @@ int main() {
     RUN_TEST(test_after_a_command_ble_is_off_and_wifi_is_back_on);
     RUN_TEST(test_lock_out_of_range_is_published_as_timeout);
     RUN_TEST(test_command_that_timed_out_does_not_run_when_the_lock_is_back_in_range);
+    RUN_TEST(test_after_a_timeout_the_lock_connection_is_idle_and_no_longer_driven);
+    RUN_TEST(test_command_after_a_timeout_starts_a_fresh_connection);
     RUN_TEST(test_boot_restarts_the_board_when_wifi_never_connects);
     RUN_TEST(test_wifi_loss_that_never_recovers_restarts_the_board_without_a_watchdog_reset);
     RUN_TEST(test_wifi_outage_longer_than_the_watchdog_period_is_survived);

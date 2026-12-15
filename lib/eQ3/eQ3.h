@@ -30,6 +30,8 @@ class eQ3 : public BleTransportListener {
     // queued step (std::function needs a copyable callable) and destroyed with it.
     bool sendMessage(std::shared_ptr<eQ3Message::Message> msg);
     void sendCommand(CommandType command);
+    void sendPairingRequest(const std::string &cardkey);
+    void resetConnection();
     time_t nowSeconds();
 
     std::queue<eQ3Message::MessageFragment> sendQueue;
@@ -58,11 +60,12 @@ public:
     void pairingRequest(std::string cardkey);
     void connect();
     void disconnect();
+    // Gives up the current session: stops using the BLE stack, forgets pending
+    // steps and returns to DISCONNECTED, so the next command starts a fresh scan.
+    // Call it when the command is over, whether the lock answered or not.
+    void endSession();
     void updateInfo();
     void toggle();
-    // Drops everything queued for the current command, so a command that was
-    // given up on can never run on a later connection.
-    void abandonPendingCommands();
     void setOnStatusChange(std::function<void(LockStatus)> cb);
     // Advances the connection state machine; the board calls it from a worker task.
     bool poll();
