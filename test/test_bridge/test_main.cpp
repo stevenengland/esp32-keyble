@@ -71,7 +71,7 @@ struct BridgeOnFakeBoard {
 } // namespace
 
 void setUp() {
-    Log::setSink([](const std::string &) {});
+    Log::setSink([](Log::Level, const std::string &) {});
     nextRandom = 0;
 }
 
@@ -502,7 +502,7 @@ void test_mqtt_failure_is_logged_in_plain_words() {
     board.mqtt.connectFailures = 1;
     board.mqtt.failureState = 4;
     std::string log;
-    Log::setSink([&](const std::string &text) { log += text; });
+    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
 
     // When the bridge reconnects
     board.bridge.loop();
@@ -521,7 +521,7 @@ void test_mqtt_failure_to_reach_the_broker_is_logged_as_a_network_problem() {
     board.mqtt.connectFailures = 1;
     board.mqtt.failureState = -2;
     std::string log;
-    Log::setSink([&](const std::string &text) { log += text; });
+    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
 
     // When the bridge reconnects
     board.bridge.loop();
@@ -580,7 +580,7 @@ void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
     board.mqtt.connectFailures = FAILS_FOREVER;
     uint32_t start = board.clock.millis();
     std::string log;
-    Log::setSink([&](const std::string &text) { log += text; });
+    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
 
     // When the bridge keeps trying
     bool restarted = false;
@@ -636,7 +636,7 @@ void test_boot_logs_why_the_board_restarted() {
     BridgeOnFakeBoard board;
     board.board.reasonForLastRestart = "task watchdog";
     std::string log;
-    Log::setSink([&](const std::string &text) { log += text; });
+    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
 
     // When the bridge boots
     board.bridge.begin();

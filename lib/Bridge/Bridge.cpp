@@ -253,9 +253,6 @@ void Bridge::setWifi(bool active) {
 // ---[SetupWiFi]---------------------------------------------------------------
 void Bridge::setupWifi() {
     wifi.begin();
-    if (wifi.isConnected()) {
-        Log::line("# WiFi: Connected to SSiD: " + wifi.ssid());
-    }
     int maxWait = WIFI_MAX_CHECKS;
     while (!wifi.isConnected()) {
         Log::line("# WiFi: Checking SSiD: " + wifi.ssid());
@@ -265,9 +262,8 @@ void Bridge::setupWifi() {
             board.restart();
         maxWait--;
     }
-    Log::line("# WiFi: Connected!");
-    Log::line("# WiFi: Signalquality: " + Log::decimal(wifiSignalQuality()) + "% - RSSI = " + Log::decimal(wifi.rssi()));
-    Log::line("# WiFi: Connected to IP: " + wifi.localIp());
+    Log::info("WiFi", "joined",
+              {{"ssid", wifi.ssid()}, {"ip", wifi.localIp()}, {"rssi", wifi.rssi()}, {"quality_pct", wifiSignalQuality()}});
 }
 
 // ---[Setup]-------------------------------------------------------------------

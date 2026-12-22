@@ -38,7 +38,7 @@ bool logged(const std::string &fragment) {
 
 void setUp() {
     logLines.clear();
-    Log::setSink([](const std::string &text) { logLines.push_back(text); });
+    Log::setSink([](Log::Level, const std::string &text) { logLines.push_back(text); });
     nextRandom = 0;
 }
 
@@ -509,7 +509,7 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.channelOpens = false;
     std::string log;
-    Log::setSink([&](const std::string &text) { log += text; });
+    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble.markAwaitingAnswer();
 

@@ -19,7 +19,7 @@ const std::string SESSION_NONCE = bytes(8, 0x10);
 } // namespace
 
 void setUp() {
-    Log::setSink([](const std::string &) {});
+    Log::setSink([](Log::Level, const std::string &) {});
 }
 
 void tearDown() {}
