@@ -1,4 +1,5 @@
 #include <functional>
+#include <regex>
 #include <string>
 #include <unity.h>
 #include <vector>
@@ -14,6 +15,7 @@ namespace {
 const std::string TOPIC = "home/door";
 const std::string LOCK_ADDRESS = "00:1a:22:aa:bb:cc";
 const std::string USER_KEY = "00112233445566778899aabbccddeeff";
+const std::string CARD_KEY = "ffeeddccbbaa99887766554433221100";
 const uint32_t WATCHDOG_PERIOD_MS = 20000; // WDT_TIMEOUT in src/main.cpp
 const uint32_t SECOND_MS = 1000;
 const uint32_t MQTT_LAST_RESORT_MS = 30 * 60 * SECOND_MS;
@@ -34,9 +36,10 @@ struct BridgeOnFakeBoard {
     FakeBleRadio radio{clock};
     FakeBoard board{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
-    Bridge bridge{{TOPIC, ""}, wifi, mqtt, radio, board, clock, keyble};
+    Bridge bridge;
 
-    BridgeOnFakeBoard() {
+    explicit BridgeOnFakeBoard(const std::string &keyCard = "")
+        : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble) {
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
             if (clock.millis() > RUNAWAY_MS)
@@ -533,11 +536,13 @@ void test_wifi_loss_during_mqtt_retries_returns_to_the_wifi_reconnect() {
     board.mqtt.connectFailures = FAILS_FOREVER;
     board.mqtt.dropWifiAfterAttempts = board.mqtt.connectAttempts + 2;
     int attemptsBefore = board.mqtt.connectAttempts;
+    LogCapture log;
 
     // When the bridge tries to reconnect
     board.bridge.loop();
 
-    // Then it stops retrying the broker while WiFi is gone
+    // Then it stops retrying the broker while WiFi is gone, and says so
+    TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=connect_aborted reason=wifi_lost"));
     TEST_ASSERT_EQUAL(2, board.mqtt.connectAttempts - attemptsBefore);
     TEST_ASSERT_FALSE(board.wifi.isConnected());
 
@@ -970,6 +975,7 @@ void test_messages_the_broker_connection_refuses_are_logged_as_failures() {
     TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=publish_failed topic=home/door/state value=locked"));
     TEST_ASSERT_FALSE(log.contains("event=published"));
     TEST_ASSERT_FALSE(log.contains("event=subscribed"));
+    TEST_ASSERT_FALSE(log.contains("event=result_published"));
 }
 
 void test_accepted_messages_are_logged_with_topic_and_value() {
@@ -1027,6 +1033,95 @@ void test_pair_command_says_that_pairing_is_not_supported() {
     TEST_ASSERT_TRUE(log.contains("level=warning area=Command event=card_key_invalid length=0 expected_length=56"));
 }
 
+// Checks that the lines hold these texts in this order; other lines may be in between.
+void assertInOrder(const std::vector<std::string> &lines, const std::vector<std::string> &expected) {
+    size_t next = 0;
+    for (const std::string &line : lines)
+        if (next < expected.size() && line.find(expected[next]) != std::string::npos)
+            next++;
+    TEST_ASSERT_TRUE_MESSAGE(next == expected.size(), next < expected.size() ? expected[next].c_str() : "");
+}
+
+void test_a_status_session_can_be_followed_at_info() {
+    // Given a bridge that has booted with a locked lock in range
+    BridgeOnFakeBoard board;
+    LogCapture log;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.published.clear();
+
+    // When a status command arrives and its result is published
+    board.bridge.onMqttMessage("1");
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then info alone shows every stage
+    std::vector<std::string> atInfo;
+    for (const LogCapture::Entry &entry : log.entries)
+        if (entry.level <= Log::Level::Info)
+            atInfo.push_back(entry.line);
+    assertInOrder(atInfo, {
+        "area=Boot event=started reset_reason=power_on",
+        "area=WiFi event=joined ssid=test-network ip=192.168.0.50 rssi=-60 quality_pct=80",
+        "area=MQTT event=connected",
+        "area=Command event=command_received command=status",
+        "area=Command event=session_started command=status",
+        "area=BLE event=lock_found address=00:1a:22:aa:bb:cc rssi=-70",
+        "area=BLE event=lock_connected",
+        "area=Lock event=state_received state=locked code=3",
+        "area=Command event=session_finished state=locked duration_s=",
+        "area=MQTT event=result_published state=locked battery=good rssi=-70",
+    });
+    const std::regex format("level=(error|warning|info|debug|trace) "
+                            "area=(Boot|WiFi|MQTT|BLE|Lock|Command|Log) event=[a-z][a-z0-9_]*"
+                            "( [a-z][a-z0-9_]*=(\"([^\"\\\\]|\\\\.)*\"|[^\" =\\\\]+))*");
+    for (const LogCapture::Entry &entry : log.entries)
+        TEST_ASSERT_TRUE_MESSAGE(std::regex_match(entry.line, format), entry.line.c_str());
+}
+
+// Whether a log line shows the lock's user key or its card key, in either case.
+bool showsAKey(std::string line) {
+    for (char &c : line)
+        c = (char) std::tolower((unsigned char) c);
+    return line.find(USER_KEY) != std::string::npos || line.find(CARD_KEY) != std::string::npos;
+}
+
+void test_no_log_line_at_any_level_shows_a_key() {
+    // Given a bridge that knows a user key and a complete key card
+    BridgeOnFakeBoard board("M001A22AABBCCK" "FFEEDDCCBBAA99887766554433221100" "ABC1234567");
+    LogCapture log;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // When it runs status, pair and an unanswered command, and gets keys as payloads by mistake
+    for (const std::string &payload : {std::string("1"), std::string("6"), USER_KEY, CARD_KEY}) {
+        board.mqtt.published.clear();
+        board.bridge.onMqttMessage(payload);
+        board.runUntil([&] { return board.published("/task", "waiting"); }, 100000);
+    }
+    board.lock.corruptReplyAuth = true;
+    board.mqtt.published.clear();
+    board.bridge.onMqttMessage("1");
+    board.runUntil([&] { return board.published("/task", "waiting"); }, 100000);
+
+    // Then all of that happened, and no line shows a key
+    TEST_ASSERT_TRUE(log.contains("reason=wrong_auth_value"));
+    TEST_ASSERT_EQUAL(2, log.count("event=command_unknown length=32"));
+    for (const LogCapture::Entry &entry : log.entries)
+        TEST_ASSERT_FALSE_MESSAGE(showsAKey(entry.line), "a line shows a key");
+}
+
+void test_the_key_check_notices_a_key() {
+    // Given a line that does show a key
+    LogCapture log;
+    Log::trace("Lock", "leak", {{"key", string_to_hex(hexstring_to_string(USER_KEY))}});
+
+    // When it is checked
+    bool noticed = showsAKey(log.entries.at(0).line);
+
+    // Then the check catches it
+    TEST_ASSERT_TRUE(noticed);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -1081,5 +1176,8 @@ int main() {
     RUN_TEST(test_accepted_messages_are_logged_with_topic_and_value);
     RUN_TEST(test_a_lock_that_gives_no_final_answer_is_a_failure_in_the_log);
     RUN_TEST(test_pair_command_says_that_pairing_is_not_supported);
+    RUN_TEST(test_a_status_session_can_be_followed_at_info);
+    RUN_TEST(test_no_log_line_at_any_level_shows_a_key);
+    RUN_TEST(test_the_key_check_notices_a_key);
     return UNITY_END();
 }

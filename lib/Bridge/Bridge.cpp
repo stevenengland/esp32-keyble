@@ -170,32 +170,39 @@ void Bridge::enqueueCommand(char command) {
 }
 
 // ---[MQTTpublish]-------------------------------------------------------------
-void Bridge::publish(const std::string &topicSuffix, const std::string &message) {
+bool Bridge::publish(const std::string &topicSuffix, const std::string &message) {
     std::string topic = config.mqttTopic + topicSuffix;
-    if (mqtt.publish(topic, message))
+    bool accepted = mqtt.publish(topic, message);
+    if (accepted)
         Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
     else
         Log::warning("MQTT", "publish_failed", {{"topic", topic}, {"value", message}});
     greenLedOn(300);
+    return accepted;
 }
 
 void Bridge::publishState() {
     statusUpdated = false;
     const LockReport &report = finishedReport;
     status = report.status;
-    publish(MQTT_PUB, lockStatusName(status));
+    bool accepted = publish(MQTT_PUB, lockStatusName(status));
 
     clock.delay(100);
 
-    publish(MQTT_PUB2, "waiting");
+    accepted &= publish(MQTT_PUB2, "waiting");
 
+    const char *battery = "unknown";
     // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
     if (report.rawData.size() > 1) {
         bool batteryLow = (static_cast<uint8_t>(report.rawData[1]) & BATTERY_LOW_FLAG) != 0;
-        publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        accepted &= publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        battery = batteryLow ? "low" : "good";
     }
 
-    publish(MQTT_PUB4, Log::decimal(report.rssi));
+    accepted &= publish(MQTT_PUB4, Log::decimal(report.rssi));
+    if (accepted)
+        Log::info("MQTT", "result_published",
+                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", report.rssi}});
     Log::debug("Command", "waiting_for_command");
 }
 
@@ -375,7 +382,7 @@ void Bridge::startNextCommand() {
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
     publish(MQTT_SUB, COMMAND_RESET);
 
-    Log::line("# BLE: init BLE device");
+    Log::debug("BLE", "radio_on");
     bleRadio.powerOn();
     publish(MQTT_PUB2, "working");
     clock.delay(200);
@@ -386,26 +393,21 @@ void Bridge::startNextCommand() {
     keyble.markAwaitingAnswer();
     starttime = clock.millis();
 
+    Log::info("Command", "session_started", {{"command", commandName(command)}});
     if (command == COMMAND_OPEN) {
-        Log::line("*** open ***");
         keyble.open();
     } else if (command == COMMAND_LOCK) {
-        Log::line("*** lock ***");
         keyble.lock();
     } else if (command == COMMAND_UNLOCK) {
-        Log::line("*** unlock ***");
         keyble.unlock();
     } else if (command == COMMAND_STATUS) {
-        Log::line("*** get state ***");
         keyble.updateInfo();
     } else if (command == COMMAND_TOGGLE) {
-        Log::line("*** toggle ***");
         if (status == 3)
             keyble.unlock();
         else
             keyble.lock();
     } else if (command == COMMAND_PAIR) {
-        Log::line("*** pair ***");
         // Pairing is not implemented yet: only the key card data format is checked.
         Log::warning("Command", "pairing_not_supported");
         if (config.keyBleKeyCode.length() != CARD_KEY_LENGTH)
@@ -444,7 +446,8 @@ void Bridge::finishCommandWhenAnswered() {
         }
 
         if (finished) {
-            Log::line("# BLE: Done!");
+            Log::info("Command", "session_finished",
+                      {{"state", lockStatusName(report.status)}, {"duration_s", waitedMs / 1000}});
             finishedReport = report;
             // Also when the lock never answered: no disconnect event will arrive then.
             keyble.endSession();
@@ -455,7 +458,7 @@ void Bridge::finishCommandWhenAnswered() {
             // Powering it off before that leaves it unusable until the next boot. It is powered off
             // anyway, so it does not share the air and the RAM with WiFi, but then the board restarts.
             bool linkClosed = waitForBleLinkToClose();
-            Log::line("# BLE: De-init BLE device");
+            Log::debug("BLE", "radio_off");
             bleRadio.powerOff();
             clock.delay(2000);
             if (!linkClosed) {

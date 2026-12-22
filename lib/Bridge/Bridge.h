@@ -34,7 +34,7 @@ private:
     bool setupMqtt();
     void setWifi(bool active);
     int wifiSignalQuality();
-    void publish(const std::string &topicSuffix, const std::string &message);
+    bool publish(const std::string &topicSuffix, const std::string &message); // false when refused
     void publishState();
     void enqueueCommand(char command);
     void startNextCommand();
