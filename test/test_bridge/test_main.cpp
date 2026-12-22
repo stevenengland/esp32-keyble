@@ -7,6 +7,7 @@
 #include "FakeClock.h"
 #include "FakeSmartLock.h"
 #include "Log.h"
+#include "LogCapture.h"
 #include "eQ3.h"
 
 namespace {
@@ -579,8 +580,7 @@ void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
     board.mqtt.dropSession();
     board.mqtt.connectFailures = FAILS_FOREVER;
     uint32_t start = board.clock.millis();
-    std::string log;
-    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
+    LogCapture log;
 
     // When the bridge keeps trying
     bool restarted = false;
@@ -595,7 +595,8 @@ void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
     TEST_ASSERT_TRUE(restarted);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(MQTT_LAST_RESORT_MS, waited);
     TEST_ASSERT_LESS_THAN_UINT32(MQTT_LAST_RESORT_MS + 2 * 60 * SECOND_MS, waited);
-    TEST_ASSERT_TRUE(contains(log, "restart"));
+    TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=broker_unreachable",
+                             log.entries.back().line.c_str());
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
 }
 
@@ -631,18 +632,79 @@ void test_broker_outage_shorter_than_30_minutes_does_not_restart_the_board() {
     TEST_ASSERT_TRUE(board.mqtt.connected());
 }
 
-void test_boot_logs_why_the_board_restarted() {
+void test_start_after_a_watchdog_reset_is_logged_as_a_warning_with_the_reason() {
     // Given a board that last restarted because of the task watchdog
     BridgeOnFakeBoard board;
-    board.board.reasonForLastRestart = "task watchdog";
-    std::string log;
-    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
+    board.board.lastReset = {"task_watchdog", true};
+    LogCapture log;
 
     // When the bridge boots
     board.bridge.begin();
 
-    // Then the reset reason is in the log
-    TEST_ASSERT_TRUE(log.find("Reset reason: task watchdog") != std::string::npos);
+    // Then the first line says so
+    TEST_ASSERT_EQUAL_STRING("level=warning area=Boot event=started reset_reason=task_watchdog",
+                             log.entries.at(0).line.c_str());
+}
+
+void test_start_after_power_on_is_logged_at_info() {
+    // Given a board that was powered on
+    BridgeOnFakeBoard board;
+    LogCapture log;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the first line says so, and it is no warning
+    TEST_ASSERT_EQUAL_STRING("level=info area=Boot event=started reset_reason=power_on",
+                             log.entries.at(0).line.c_str());
+}
+
+void test_failed_wifi_join_logs_the_reason_before_the_restart() {
+    // Given a WiFi network that never accepts the bridge
+    BridgeOnFakeBoard board;
+    board.wifi.checksUntilConnected = -1;
+    LogCapture log;
+
+    // When the bridge boots and gives up
+    try {
+        board.bridge.begin();
+    } catch (const BoardRestarted &) {
+    }
+
+    // Then the last line before the restart is the reason
+    TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=wifi_join_failed",
+                             log.entries.back().line.c_str());
+}
+
+void test_wifi_join_check_is_logged_every_5_seconds() {
+    // Given a WiFi network that never accepts the bridge
+    BridgeOnFakeBoard board;
+    board.wifi.checksUntilConnected = -1;
+    std::vector<uint32_t> loggedAt;
+    std::vector<std::string> lines;
+    Log::setSink([&](Log::Level, const std::string &line) {
+        if (line.find("event=join_pending") == std::string::npos)
+            return;
+        loggedAt.push_back(board.clock.millis());
+        lines.push_back(line);
+    });
+    uint32_t start = board.clock.millis();
+
+    // When the bridge tries to join until it restarts
+    try {
+        board.bridge.begin();
+    } catch (const BoardRestarted &) {
+    }
+
+    // Then a debug line comes every 5 s, and the restart after 50.5 s as before
+    TEST_ASSERT_EQUAL(11, lines.size());
+    for (size_t i = 0; i < lines.size(); i++) {
+        std::string expected = "level=debug area=WiFi event=join_pending waited_s=" + std::to_string(5 * i);
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), lines[i].c_str());
+        TEST_ASSERT_EQUAL_UINT32(start + 5000 * i, loggedAt[i]);
+    }
+    TEST_ASSERT_EQUAL_UINT32(start + 50500, board.clock.millis());
+    Log::setSink([](Log::Level, const std::string &) {});
 }
 
 void test_commands_arriving_back_to_back_all_run_in_order_and_each_result_is_published() {
@@ -748,6 +810,7 @@ void test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_af
     board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
     board.radio.linkChecksUntilClosed = -1;
     board.bridge.begin();
+    LogCapture log;
 
     // When the boot status request completes
     bool restarted = false;
@@ -760,6 +823,8 @@ void test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_af
     // Then the result reached MQTT, the radio was powered off after the bounded wait
     // (WiFi must not share the air with a stuck BLE stack), and the board restarted
     TEST_ASSERT_TRUE(restarted);
+    TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=ble_link_stuck",
+                             log.entries.back().line.c_str());
     TEST_ASSERT_TRUE(board.published("/state", "locked"));
     TEST_ASSERT_FALSE(board.radio.on);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(board.radio.lastLinkCheckAt, board.radio.poweredOffAt);
@@ -818,7 +883,10 @@ int main() {
     RUN_TEST(test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board);
     RUN_TEST(test_broker_down_at_boot_for_30_minutes_restarts_the_board);
     RUN_TEST(test_broker_outage_shorter_than_30_minutes_does_not_restart_the_board);
-    RUN_TEST(test_boot_logs_why_the_board_restarted);
+    RUN_TEST(test_start_after_a_watchdog_reset_is_logged_as_a_warning_with_the_reason);
+    RUN_TEST(test_start_after_power_on_is_logged_at_info);
+    RUN_TEST(test_failed_wifi_join_logs_the_reason_before_the_restart);
+    RUN_TEST(test_wifi_join_check_is_logged_every_5_seconds);
     RUN_TEST(test_commands_arriving_back_to_back_all_run_in_order_and_each_result_is_published);
     RUN_TEST(test_status_request_right_after_a_lock_command_does_not_swallow_the_lock_command);
     RUN_TEST(test_command_arriving_while_the_lock_is_being_talked_to_runs_after_it);

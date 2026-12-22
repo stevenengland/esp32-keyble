@@ -21,6 +21,7 @@ const char COMMAND_PAIR = '6';
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
+const uint32_t WIFI_LOG_INTERVAL_MS = 5000;
 
 // MQTT reconnect policy: retry with a doubling backoff, and restart the board as a last resort.
 const uint32_t MQTT_RETRY_INITIAL_MS = 5000;
@@ -81,6 +82,12 @@ bool Bridge::waitForBleLinkToClose() {
         pause(BLE_LINK_CHECK_INTERVAL_MS);
     }
     return true;
+}
+
+// Every deliberate restart says why first.
+void Bridge::restartBoard(const char *reason) {
+    Log::error("Boot", "restart", {{"reason", reason}});
+    board.restart();
 }
 
 // ---[LED Stuff]------------------------------------------------------------
@@ -209,8 +216,7 @@ bool Bridge::setupMqtt() {
             firstFailureAt = clock.millis();
         }
         if (clock.millis() - firstFailureAt >= MQTT_LAST_RESORT_RESTART_MS) {
-            Log::line("# MQTT: !!! broker unreachable for 30 minutes although WiFi is up, restarting the board");
-            board.restart();
+            restartBoard("broker_unreachable");
         }
         Log::line("# MQTT: retry in " + Log::decimal(retryDelay / 1000) + " s");
         if (!waitWhileWifiIsUp(retryDelay)) {
@@ -240,14 +246,14 @@ void Bridge::setWifi(bool active) {
 // ---[SetupWiFi]---------------------------------------------------------------
 void Bridge::setupWifi() {
     wifi.begin();
-    int maxWait = WIFI_MAX_CHECKS;
-    while (!wifi.isConnected()) {
-        Log::line("# WiFi: Checking SSiD: " + wifi.ssid());
+    for (int checks = 0; !wifi.isConnected(); checks++) {
+        const uint32_t waitedMs = checks * WIFI_CHECK_INTERVAL_MS;
+        if (waitedMs % WIFI_LOG_INTERVAL_MS == 0)
+            Log::debug("WiFi", "join_pending", {{"waited_s", waitedMs / 1000}});
         pause(WIFI_CHECK_INTERVAL_MS);
 
-        if (maxWait <= 0)
-            board.restart();
-        maxWait--;
+        if (checks >= WIFI_MAX_CHECKS)
+            restartBoard("wifi_join_failed");
     }
     Log::info("WiFi", "joined",
               {{"ssid", wifi.ssid()}, {"ip", wifi.localIp()}, {"rssi", wifi.rssi()}, {"quality_pct", wifiSignalQuality()}});
@@ -255,8 +261,9 @@ void Bridge::setupWifi() {
 
 // ---[Setup]-------------------------------------------------------------------
 void Bridge::begin() {
-    Log::line("---Starting up...---");
-    Log::line("# Boot: Reset reason: " + board.resetReason());
+    const ResetReason reset = board.resetReason();
+    auto *logStart = reset.isFault ? Log::warning : Log::info;
+    logStart("Boot", "started", {{"reset_reason", reset.name}});
     do {
         setupWifi();
     } while (!setupMqtt());
@@ -308,8 +315,7 @@ void Bridge::loop() {
 void Bridge::restartWhenBleStackIsUnusable() {
     if (!bleStackUnusable)
         return;
-    Log::line("# BLE: link did not close, restarting");
-    board.restart();
+    restartBoard("ble_link_stuck");
 }
 
 void Bridge::startNextCommand() {

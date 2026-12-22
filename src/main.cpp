@@ -106,32 +106,32 @@ public:
   void restart() override { ESP.restart(); }
   void feedWatchdog() override { esp_task_wdt_reset(); }
   void yield() override { ::yield(); }
-  std::string resetReason() override
+  ResetReason resetReason() override
   {
     switch (esp_reset_reason())
     {
     case ESP_RST_POWERON:
-      return "power-on";
+      return {"power_on", false};
     case ESP_RST_EXT:
-      return "external pin reset";
+      return {"external_reset", false};
     case ESP_RST_SW:
-      return "software restart";
+      return {"software_restart", false};
     case ESP_RST_PANIC:
-      return "panic (crash)";
+      return {"crash", true};
     case ESP_RST_INT_WDT:
-      return "interrupt watchdog";
+      return {"interrupt_watchdog", true};
     case ESP_RST_TASK_WDT:
-      return "task watchdog";
+      return {"task_watchdog", true};
     case ESP_RST_WDT:
-      return "other watchdog";
+      return {"other_watchdog", true};
     case ESP_RST_DEEPSLEEP:
-      return "wake from deep sleep";
+      return {"deep_sleep", false};
     case ESP_RST_BROWNOUT:
-      return "brownout";
+      return {"brownout", true};
     case ESP_RST_SDIO:
-      return "SDIO reset";
+      return {"sdio_reset", false};
     default:
-      return "unknown";
+      return {"unknown", false};
     }
   }
 };

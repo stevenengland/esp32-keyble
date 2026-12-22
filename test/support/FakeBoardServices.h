@@ -167,7 +167,7 @@ public:
     bool red = false;
     bool green = false;
     int watchdogFeeds = 0;
-    std::string reasonForLastRestart = "power-on";
+    ResetReason lastReset{"power_on", false};
 
     void setLeds(bool redOn, bool greenOn) override {
         red = redOn;
@@ -183,7 +183,7 @@ public:
     }
 
     void yield() override {}
-    std::string resetReason() override { return reasonForLastRestart; }
+    ResetReason resetReason() override { return lastReset; }
 
     void armWatchdog() {
         lastFeed = clock.millis();

@@ -28,6 +28,7 @@ public:
 
 private:
     void pause(uint32_t ms);
+    void restartBoard(const char *reason);
     void setupWifi();
     bool waitWhileWifiIsUp(uint32_t ms);
     bool setupMqtt();
