@@ -18,6 +18,11 @@ const char COMMAND_OPEN = '4';
 const char COMMAND_TOGGLE = '5';
 const char COMMAND_PAIR = '6';
 
+// Published to the command topic before a command runs, so that a reboot does not repeat it.
+const std::string COMMAND_RESET = "0";
+// A longer unknown payload may be a key or password sent by mistake, so it is not logged.
+const size_t LOGGED_PAYLOAD_MAX_LENGTH = 6;
+
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
@@ -57,6 +62,33 @@ std::string mqttStateName(int state) {
     default:
         return "unknown state";
     }
+}
+
+// The name of a command, or nullptr for any other character.
+const char *commandName(char command) {
+    switch (command) {
+    case COMMAND_STATUS:
+        return "status";
+    case COMMAND_UNLOCK:
+        return "unlock";
+    case COMMAND_LOCK:
+        return "lock";
+    case COMMAND_OPEN:
+        return "open";
+    case COMMAND_TOGGLE:
+        return "toggle";
+    case COMMAND_PAIR:
+        return "pair";
+    default:
+        return nullptr;
+    }
+}
+
+void logUnknownPayload(const std::string &payload) {
+    if (payload.size() <= LOGGED_PAYLOAD_MAX_LENGTH)
+        Log::warning("Command", "command_unknown", {{"payload", payload}, {"length", payload.size()}});
+    else
+        Log::warning("Command", "command_unknown", {{"length", payload.size()}});
 }
 
 bool isKnownLockState(int status) {
@@ -113,26 +145,15 @@ void Bridge::greenLedOn(int duration) {
 
 // ---[MqttCallback]------------------------------------------------------------
 void Bridge::onMqttMessage(const std::string &payload) {
-    Log::print("# MQTT: Message received: ");
     const char command = payload[0];
-    std::string received;
-    if (command == COMMAND_PAIR) {
-        received = "*** pair ***";
-    } else if (command == COMMAND_TOGGLE) {
-        received = "*** toggle ***";
-    } else if (command == COMMAND_OPEN) {
-        received = "*** open ***";
-    } else if (command == COMMAND_LOCK) {
-        received = "*** lock ***";
-    } else if (command == COMMAND_UNLOCK) {
-        received = "*** unlock ***";
-    } else if (command == COMMAND_STATUS) {
-        received = "*** status ***";
+    if (const char *name = commandName(command)) {
+        Log::info("Command", "command_received", {{"command", name}});
+        enqueueCommand(command);
+    } else if (payload == COMMAND_RESET) {
+        Log::debug("Command", "command_reset_seen");
     } else {
-        return;
+        logUnknownPayload(payload);
     }
-    Log::line(received);
-    enqueueCommand(command);
 }
 
 // Commands wait in arrival order and run one per BLE session (see startNextCommand).
@@ -141,7 +162,7 @@ void Bridge::onMqttMessage(const std::string &payload) {
 // coalesced, because two toggles must cancel each other out.
 void Bridge::enqueueCommand(char command) {
     if (command != COMMAND_TOGGLE && !pendingCommands.empty() && pendingCommands.back() == command) {
-        Log::line("# MQTT: Same command is already waiting, merged.");
+        Log::info("Command", "command_merged", {{"command", commandName(command)}});
         return;
     }
     pendingCommands.push_back(command);
@@ -172,7 +193,7 @@ void Bridge::publishState() {
     }
 
     publish(MQTT_PUB4, Log::decimal(report.rssi));
-    Log::line("# MQTT: waiting for command...");
+    Log::debug("Command", "waiting_for_command");
 }
 
 // ---[MQTT-Setup]--------------------------------------------------------------
@@ -328,10 +349,10 @@ void Bridge::startNextCommand() {
     if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
         if (toggleAskedForStatus) {
             toggleAskedForStatus = false;
-            Log::line("# Toggle: lock state still unknown (" + std::string(lockStatusName(status)) + "), nothing to toggle");
+            Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
             return;
         }
-        Log::line("# Toggle: lock state unknown, asking the lock first");
+        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
         toggleAskedForStatus = true;
         pendingCommands.push_front(COMMAND_TOGGLE);
         command = COMMAND_STATUS;
@@ -341,7 +362,7 @@ void Bridge::startNextCommand() {
 
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
     Log::line("# MQTT: Reset /command before executing command.");
-    publish(MQTT_SUB, "0");
+    publish(MQTT_SUB, COMMAND_RESET);
 
     Log::line("# BLE: init BLE device");
     bleRadio.powerOn();

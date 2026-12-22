@@ -850,6 +850,80 @@ void test_the_wait_for_the_link_to_close_is_bounded_and_keeps_the_watchdog_fed()
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
 }
 
+void test_own_command_reset_coming_back_is_one_debug_line() {
+    // Given a booted bridge
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    LogCapture log;
+
+    // When the "0" it published to the command topic comes back
+    board.bridge.onMqttMessage("0");
+
+    // Then that is one complete debug line
+    TEST_ASSERT_EQUAL(1, log.entries.size());
+    TEST_ASSERT_EQUAL_STRING("level=debug area=Command event=command_reset_seen", log.entries[0].line.c_str());
+}
+
+void test_unknown_payload_is_a_warning_that_shows_only_short_payloads() {
+    // Given
+    struct {
+        const char *payload;
+        const char *line;
+    } cases[] = {
+        {"lock", "level=warning area=Command event=command_unknown payload=lock length=4"},
+        {"", "level=warning area=Command event=command_unknown payload=\"\" length=0"},
+        {"0\n", "level=warning area=Command event=command_unknown payload=\"0\\n\" length=2"},
+        {"unlock", "level=warning area=Command event=command_unknown payload=unlock length=6"},
+        {"unlocks", "level=warning area=Command event=command_unknown length=7"},
+        {"ffeeddccbbaa99887766554433221100", "level=warning area=Command event=command_unknown length=32"},
+    };
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    for (const auto &expected : cases) {
+        LogCapture log;
+
+        // When the payload arrives
+        board.bridge.onMqttMessage(expected.payload);
+
+        // Then one line warns about it, and a longer payload is not shown
+        TEST_ASSERT_EQUAL(1, log.entries.size());
+        TEST_ASSERT_EQUAL_STRING(expected.line, log.entries[0].line.c_str());
+    }
+}
+
+void test_received_and_merged_commands_are_logged_by_name() {
+    // Given a booted bridge whose boot status request is done
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    LogCapture log;
+
+    // When "1" (status) arrives twice before the bridge reacts
+    board.bridge.onMqttMessage("1");
+    board.bridge.onMqttMessage("1");
+
+    // Then both are logged, and that the second one was merged
+    TEST_ASSERT_EQUAL(2, log.count("level=info area=Command event=command_received command=status"));
+    TEST_ASSERT_EQUAL(1, log.count("level=info area=Command event=command_merged command=status"));
+    TEST_ASSERT_EQUAL(3, log.entries.size());
+}
+
+void test_toggle_without_a_known_state_says_why_nothing_was_toggled() {
+    // Given a bridge that lost track of the lock state, and the lock stays out of range
+    BridgeOnFakeBoard board;
+    bootWithUnknownLockState(board);
+    board.lock.inRange = false;
+    LogCapture log;
+
+    // When "5" (toggle) arrives
+    board.bridge.onMqttMessage("5");
+    board.runUntil([&] { return log.contains("event=toggle_dropped"); });
+
+    // Then the log says that it asked the lock and gave up
+    TEST_ASSERT_TRUE(log.contains("level=info area=Command event=toggle_needs_status state=timeout"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=Command event=toggle_dropped state=timeout"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -894,5 +968,9 @@ int main() {
     RUN_TEST(test_radio_is_powered_off_once_a_slow_link_has_closed);
     RUN_TEST(test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_after_the_result_is_published);
     RUN_TEST(test_the_wait_for_the_link_to_close_is_bounded_and_keeps_the_watchdog_fed);
+    RUN_TEST(test_own_command_reset_coming_back_is_one_debug_line);
+    RUN_TEST(test_unknown_payload_is_a_warning_that_shows_only_short_payloads);
+    RUN_TEST(test_received_and_merged_commands_are_logged_by_name);
+    RUN_TEST(test_toggle_without_a_known_state_says_why_nothing_was_toggled);
     return UNITY_END();
 }
