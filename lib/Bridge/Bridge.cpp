@@ -17,12 +17,13 @@ const char COMMAND_LOCK = '3';
 const char COMMAND_OPEN = '4';
 const char COMMAND_TOGGLE = '5';
 const char COMMAND_PAIR = '6';
-const size_t CARD_KEY_LENGTH = 56;
 
 // Published to the command topic before a command runs, so that a reboot does not repeat it.
 const std::string COMMAND_RESET = "0";
 // A longer unknown payload may be a key or password sent by mistake, so it is not logged.
 const size_t LOGGED_PAYLOAD_MAX_LENGTH = 6;
+
+const size_t CARD_KEY_LENGTH = 56;
 
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
