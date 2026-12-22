@@ -51,11 +51,13 @@ public:
     bool acceptsConnections = true;
     std::vector<std::string> otherDevices; // other advertisers heard on every scan
     bool channelOpens = true; // false: service/characteristic discovery fails
+    bool repeatSecurityCounter = false; // the lock's answers do not count up
     // The lock never sends the STATUS_INFO answer to the next N status requests.
     int statusInfoAnswersToLose = 0;
 
     // --- what the client did
     std::vector<std::string> received;
+    std::vector<std::string> sent; // every fragment handed to the client
     std::vector<std::string> fragmentAcks;
     // Complete messages the client sent (type byte first), reassembled from their fragments.
     // The padding of the last fragment is kept.
@@ -160,6 +162,7 @@ private:
             bool lastOfMessage = (fragment[0] & 0x7F) == 0;
             if (!lastOfMessage)
                 awaitedAck = (uint8_t) fragment[0];
+            sent.push_back(fragment);
             later([this, fragment] { listener->onNotify(fragment); });
         }
     }
@@ -235,7 +238,8 @@ private:
     }
 
     void replySecure(uint8_t type, std::string data) {
-        lockCounter++;
+        if (!repeatSecurityCounter)
+            lockCounter++;
         std::string auth = compute_auth_value(data, type, clientNonce, lockCounter, userKey);
         if (corruptReplyAuth)
             auth[0] ^= 0xFF;

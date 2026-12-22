@@ -1,5 +1,6 @@
 #include "Bridge.h"
 #include "Log.h"
+#include "eQ3_util.h"
 
 namespace {
 const std::string MQTT_SUB = "/command";
@@ -59,20 +60,6 @@ std::string mqttStateName(int state) {
 
 bool isKnownLockState(int status) {
     return status == 2 || status == 3 || status == 4; // unlocked, locked, open
-}
-
-std::string lockStatusName(int status) {
-    if (status == 1)
-        return "moving";
-    if (status == 2)
-        return "unlocked";
-    if (status == 3)
-        return "locked";
-    if (status == 4)
-        return "open";
-    if (status == LOCK_STATUS_TIMED_OUT)
-        return "timeout";
-    return "unknown";
 }
 } // namespace
 
@@ -335,7 +322,7 @@ void Bridge::startNextCommand() {
     if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
         if (toggleAskedForStatus) {
             toggleAskedForStatus = false;
-            Log::line("# Toggle: lock state still unknown (" + lockStatusName(status) + "), nothing to toggle");
+            Log::line("# Toggle: lock state still unknown (" + std::string(lockStatusName(status)) + "), nothing to toggle");
             return;
         }
         Log::line("# Toggle: lock state unknown, asking the lock first");

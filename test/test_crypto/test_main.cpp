@@ -1,6 +1,5 @@
 #include <string>
 #include <unity.h>
-#include "Log.h"
 #include "eQ3_util.h"
 
 // Expected values come from an independent implementation of the keyble
@@ -18,9 +17,7 @@ const std::string KEY = bytes(16, 0x00);
 const std::string SESSION_NONCE = bytes(8, 0x10);
 } // namespace
 
-void setUp() {
-    Log::setSink([](Log::Level, const std::string &) {});
-}
+void setUp() {}
 
 void tearDown() {}
 

@@ -5,6 +5,7 @@
 #include "FakeClock.h"
 #include "FakeSmartLock.h"
 #include "Log.h"
+#include "LogCapture.h"
 #include "eQ3.h"
 
 namespace {
@@ -25,20 +26,10 @@ void runUntil(eQ3 &keyble, FakeSmartLock &radio, FakeClock &clock, std::function
         clock.advance(10);
     }
 }
-
-std::vector<std::string> logLines;
-
-bool logged(const std::string &fragment) {
-    for (const std::string &line : logLines)
-        if (line.find(fragment) != std::string::npos)
-            return true;
-    return false;
-}
 } // namespace
 
 void setUp() {
-    logLines.clear();
-    Log::setSink([](Log::Level, const std::string &text) { logLines.push_back(text); });
+    Log::setSink([](Log::Level, const std::string &) {});
     nextRandom = 0;
 }
 
@@ -430,13 +421,14 @@ void test_scan_that_misses_the_lock_is_logged_with_the_devices_seen() {
     radio.inRange = false;
     radio.otherDevices = {"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "aa:aa:aa:aa:aa:03"};
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
 
     // When the first scan runs to its end
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+    runUntil(keyble, radio, clock, [&] { return log.contains("event=lock_not_found"); }, 30000);
 
     // Then the log says the lock was not found and how many other devices were heard
-    TEST_ASSERT_TRUE(logged("Lock not found, other devices seen: 3"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=BLE event=lock_not_found other_devices=3"));
 }
 
 void test_scan_that_hears_nothing_is_logged_as_a_silent_radio() {
@@ -445,13 +437,14 @@ void test_scan_that_hears_nothing_is_logged_as_a_silent_radio() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.inRange = false;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
 
     // When the first scan runs to its end
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+    runUntil(keyble, radio, clock, [&] { return log.contains("event=lock_not_found"); }, 30000);
 
     // Then the log shows that no device at all was heard
-    TEST_ASSERT_TRUE(logged("Lock not found, other devices seen: 0"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=BLE event=lock_not_found other_devices=0"));
 }
 
 void test_scan_is_started_again_while_the_lock_is_not_found() {
@@ -475,9 +468,10 @@ void test_command_completes_when_the_lock_shows_up_after_a_missed_scan() {
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     radio.inRange = false;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
     keyble.markAwaitingAnswer();
     keyble.updateInfo();
-    runUntil(keyble, radio, clock, [&] { return logged("Lock not found"); }, 30000);
+    runUntil(keyble, radio, clock, [&] { return log.contains("event=lock_not_found"); }, 30000);
 
     // When the lock comes into range
     radio.inRange = true;
@@ -492,6 +486,7 @@ void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
     keyble.markAwaitingAnswer();
 
     // When a status request runs past the length of a scan
@@ -499,7 +494,8 @@ void test_finding_the_lock_is_not_reported_as_a_missed_scan() {
     runUntil(keyble, radio, clock, [&] { return false; }, 30000);
 
     // Then no scan is reported as missed and none is started again
-    TEST_ASSERT_FALSE(logged("Lock not found"));
+    TEST_ASSERT_FALSE(log.contains("event=lock_not_found"));
+    TEST_ASSERT_TRUE(log.contains("event=lock_found"));
     TEST_ASSERT_EQUAL(1, radio.scans);
 }
 
@@ -508,8 +504,7 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     FakeClock clock;
     FakeSmartLock radio(LOCK_ADDRESS, USER_KEY);
     radio.channelOpens = false;
-    std::string log;
-    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
+    LogCapture log;
     eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
     keyble.markAwaitingAnswer();
 
@@ -523,7 +518,7 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     TEST_ASSERT_EQUAL(DISCONNECTED, keyble.state.connectionState);
     TEST_ASSERT_TRUE(radio.received.empty());
     TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, log.find("channel"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=BLE event=channel_open_failed"));
 }
 
 void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
@@ -602,6 +597,75 @@ void test_second_status_change_after_a_command_does_not_drop_the_status_request_
     TEST_ASSERT_EQUAL(UNLOCKED, keyble.report().status);
 }
 
+void test_raw_lock_data_is_logged_at_trace_only() {
+    // Given a lock in range
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
+    keyble.markAwaitingAnswer();
+
+    // When its status is read
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+
+    // Then every frame, the decrypted answer and its authentication value are in the trace lines only
+    TEST_ASSERT_FALSE(radio.received.empty());
+    TEST_ASSERT_FALSE(radio.sent.empty());
+    std::vector<std::string> rawData;
+    for (const std::string &frame : radio.received)
+        rawData.push_back(string_to_hex(frame));
+    for (const std::string &frame : radio.sent)
+        rawData.push_back(string_to_hex(frame));
+    rawData.push_back(string_to_hex(keyble.report().rawData));
+    rawData.push_back("auth_value=" + string_to_hex(radio.sent.back().substr(12, 4)));
+    for (const std::string &hex : rawData) {
+        TEST_ASSERT_TRUE_MESSAGE(log.contains(hex), hex.c_str());
+        for (const LogCapture::Entry &entry : log.entries)
+            if (entry.line.find(hex) != std::string::npos)
+                TEST_ASSERT_TRUE_MESSAGE(entry.level == Log::Level::Trace, entry.line.c_str());
+    }
+}
+
+void test_a_repeated_security_counter_is_a_warning_without_the_numbers() {
+    // Given a lock whose answers do not count up
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.repeatSecurityCounter = true;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
+    keyble.markAwaitingAnswer();
+
+    // When its status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return log.contains("event=message_rejected"); }, 10000);
+
+    // Then the warning names the cause, and the numbers are at trace
+    TEST_ASSERT_TRUE(log.contains("level=warning area=Lock event=message_rejected reason=wrong_security_counter"));
+    TEST_ASSERT_TRUE(log.contains("level=trace area=Lock event=security_counter received=0 last=0"));
+    for (const LogCapture::Entry &entry : log.entries)
+        if (entry.line.find("event=message_rejected") != std::string::npos)
+            TEST_ASSERT_EQUAL_STRING(
+                "level=warning area=Lock event=message_rejected reason=wrong_security_counter", entry.line.c_str());
+    TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
+}
+
+void test_an_answer_with_a_wrong_authentication_value_is_logged_as_an_error() {
+    // Given a lock whose replies fail authentication
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.corruptReplyAuth = true;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
+
+    // When its status is requested
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return log.contains("event=message_rejected"); }, 10000);
+
+    // Then the error names the cause
+    TEST_ASSERT_TRUE(log.contains("level=error area=Lock event=message_rejected reason=wrong_auth_value"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -635,5 +699,8 @@ int main() {
     RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
     RUN_TEST(test_unsolicited_status_change_does_not_drop_the_unanswered_status_request);
     RUN_TEST(test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows);
+    RUN_TEST(test_raw_lock_data_is_logged_at_trace_only);
+    RUN_TEST(test_a_repeated_security_counter_is_a_warning_without_the_numbers);
+    RUN_TEST(test_an_answer_with_a_wrong_authentication_value_is_logged_as_an_error);
     return UNITY_END();
 }
