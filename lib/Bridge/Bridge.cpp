@@ -17,6 +17,7 @@ const char COMMAND_LOCK = '3';
 const char COMMAND_OPEN = '4';
 const char COMMAND_TOGGLE = '5';
 const char COMMAND_PAIR = '6';
+const size_t CARD_KEY_LENGTH = 56;
 
 // Published to the command topic before a command runs, so that a reboot does not repeat it.
 const std::string COMMAND_RESET = "0";
@@ -38,29 +39,29 @@ const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
 const uint32_t BLE_LINK_CHECK_INTERVAL_MS = 100;
 
-// PubSubClient::state() codes, in words.
-std::string mqttStateName(int state) {
+// PubSubClient::state() codes, as log values.
+const char *mqttFailureReason(int state) {
     switch (state) {
     case -4:
-        return "connection timeout";
+        return "connection_timeout";
     case -3:
-        return "connection lost";
+        return "connection_lost";
     case -2:
-        return "connect failed, network/TLS problem";
+        return "network_or_tls_failure";
     case -1:
         return "disconnected";
     case 1:
-        return "bad protocol";
+        return "bad_protocol";
     case 2:
-        return "bad client id";
+        return "bad_client_id";
     case 3:
-        return "broker unavailable";
+        return "broker_unavailable";
     case 4:
-        return "bad credentials";
+        return "bad_credentials";
     case 5:
         return "unauthorized";
     default:
-        return "unknown state";
+        return "unknown";
     }
 }
 
@@ -171,8 +172,10 @@ void Bridge::enqueueCommand(char command) {
 // ---[MQTTpublish]-------------------------------------------------------------
 void Bridge::publish(const std::string &topicSuffix, const std::string &message) {
     std::string topic = config.mqttTopic + topicSuffix;
-    mqtt.publish(topic, message);
-    Log::line("# MQTT: published " + topic + "/" + message);
+    if (mqtt.publish(topic, message))
+        Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
+    else
+        Log::warning("MQTT", "publish_failed", {{"topic", topic}, {"value", message}});
     greenLedOn(300);
 }
 
@@ -218,20 +221,22 @@ bool Bridge::setupMqtt() {
     bool failedBefore = false;
     while (!mqtt.connected()) { // Loop until we're reconnected to the MQTT server
         if (!wifi.isConnected()) {
-            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            Log::warning("MQTT", "connect_aborted", {{"reason", "wifi_lost"}});
             return false;
         }
-        Log::line("# MQTT: Connect to MQTT-Broker... ");
+        Log::debug("MQTT", "connecting");
         if (mqtt.connect()) {
-            Log::line("# MQTT: Connected!");
+            Log::info("MQTT", "connected");
             std::string topic = config.mqttTopic + MQTT_SUB;
-            mqtt.subscribe(topic);
-            Log::line("# MQTT: Subscribed to topic: " + topic);
+            if (mqtt.subscribe(topic))
+                Log::debug("MQTT", "subscribed", {{"topic", topic}});
+            else
+                Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
             return true;
         }
 
         int state = mqtt.state();
-        Log::line("# MQTT: !!! error, " + mqttStateName(state) + " (rc=" + Log::decimal(state) + ")");
+        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
         if (!failedBefore) {
             failedBefore = true;
             firstFailureAt = clock.millis();
@@ -239,9 +244,9 @@ bool Bridge::setupMqtt() {
         if (clock.millis() - firstFailureAt >= MQTT_LAST_RESORT_RESTART_MS) {
             restartBoard("broker_unreachable");
         }
-        Log::line("# MQTT: retry in " + Log::decimal(retryDelay / 1000) + " s");
+        Log::debug("MQTT", "retry_scheduled", {{"delay_s", retryDelay / 1000}});
         if (!waitWhileWifiIsUp(retryDelay)) {
-            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            Log::warning("MQTT", "connect_aborted", {{"reason", "wifi_lost"}});
             return false;
         }
         retryDelay = retryDelay * 2 > MQTT_RETRY_MAX_MS ? MQTT_RETRY_MAX_MS : retryDelay * 2;
@@ -261,7 +266,7 @@ int Bridge::wifiSignalQuality() {
 void Bridge::setWifi(bool active) {
     wifiActive = active;
     wifi.setEnabled(active);
-    Log::line(active ? "# WiFi: Enabled" : "# WiFi: Disabled");
+    Log::debug("WiFi", active ? "radio_on" : "radio_off");
 }
 
 // ---[SetupWiFi]---------------------------------------------------------------
@@ -300,7 +305,10 @@ void Bridge::loop() {
     // Wifi reconnect
     if (wifiActive) {
         if (!wifi.isConnected()) {
-            Log::line("# WiFi: Disconnected, reconnect...");
+            if (reconnectAfterSession)
+                Log::debug("WiFi", "rejoining");
+            else
+                Log::warning("WiFi", "connection_lost");
             setupWifi();
             redLedOn(0);
         } else {
@@ -308,8 +316,12 @@ void Bridge::loop() {
             if (!mqtt.connected()) {
                 redLedOn(0);
                 if (wifi.isConnected()) {
-                    Log::line("# MQTT: Disconnected, reconnect...");
+                    if (reconnectAfterSession)
+                        Log::debug("MQTT", "reconnecting");
+                    else
+                        Log::warning("MQTT", "connection_lost");
                     if (setupMqtt()) {
+                        reconnectAfterSession = false;
                         greenLedOn(500);
                         if (statusUpdated) {
                             publishState();
@@ -361,7 +373,6 @@ void Bridge::startNextCommand() {
     }
 
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
-    Log::line("# MQTT: Reset /command before executing command.");
     publish(MQTT_SUB, COMMAND_RESET);
 
     Log::line("# BLE: init BLE device");
@@ -396,18 +407,18 @@ void Bridge::startNextCommand() {
     } else if (command == COMMAND_PAIR) {
         Log::line("*** pair ***");
         // Pairing is not implemented yet: only the key card data format is checked.
-        if (config.keyBleKeyCode.length() != 56) {
-            Log::line("# invalid CardKey! Pattern example:");
-            Log::line("  M followed by KeyBLE MAC length 12");
-            Log::line("  K followed by KeyBLE CardKey length 32");
-            Log::line("  Serialnumber");
-            Log::line("  MxxxxxxxxxxxxKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSSSSSSSSSS");
-        }
+        Log::warning("Command", "pairing_not_supported");
+        if (config.keyBleKeyCode.length() != CARD_KEY_LENGTH)
+            Log::warning("Command", "card_key_invalid",
+                         {{"length", config.keyBleKeyCode.length()},
+                          {"expected_length", CARD_KEY_LENGTH},
+                          {"expected_format", "M + 12 digit MAC + K + 32 digit card key + 10 digit serial"}});
     }
 }
 
 void Bridge::finishCommandWhenAnswered() {
-    bool timeout = (clock.millis() - starttime > LOCK_TIMEOUT * 2000 + 1000);
+    const uint32_t waitedMs = clock.millis() - starttime;
+    bool timeout = (waitedMs > LOCK_TIMEOUT * 2000 + 1000);
     bool finished = false;
 
     LockReport report = keyble.report();
@@ -420,13 +431,13 @@ void Bridge::finishCommandWhenAnswered() {
             if (timeout || toggleAskedForStatus) {
                 finished = true;
                 if (timeout)
-                    Log::line("# BLE: !!! Lockstatus 1 - timeout !!!");
+                    Log::warning("Lock", "moving_timeout", {{"waited_s", waitedMs / 1000}});
             }
         } else if (lockStatus == LOCK_STATUS_AWAITING_ANSWER) {
             if (timeout) {
                 report = keyble.markAnswerTimedOut(report);
                 finished = true;
-                Log::line("# BLE: !!! Lockstatus -1 - timeout !!!");
+                Log::error("Lock", "answer_timeout", {{"waited_s", waitedMs / 1000}});
             }
         } else {
             finished = true;
@@ -448,11 +459,12 @@ void Bridge::finishCommandWhenAnswered() {
             bleRadio.powerOff();
             clock.delay(2000);
             if (!linkClosed) {
-                Log::line("# BLE: link did not close, restarting once the result is published");
+                Log::error("BLE", "link_not_closed", {{"waited_ms", BLE_LINK_CLOSE_TIMEOUT_MS}});
                 bleStackUnusable = true;
             }
 
             setWifi(true);
+            reconnectAfterSession = true;
 
             greenLedOn(100);
             statusUpdated = true;

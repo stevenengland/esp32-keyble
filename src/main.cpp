@@ -59,8 +59,8 @@ public:
   }
   bool connected() override { return client.connected(); }
   int state() override { return client.state(); }
-  void subscribe(const std::string &topic) override { client.subscribe(topic.c_str()); }
-  void publish(const std::string &topic, const std::string &message) override { client.publish(topic.c_str(), message.c_str()); }
+  bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
+  bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
   void loop() override { client.loop(); }
 
 private:

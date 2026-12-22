@@ -447,10 +447,6 @@ void test_mqtt_reconnect_retries_are_paced_and_keep_the_watchdog_fed() {
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
 }
 
-bool contains(const std::string &text, const std::string &part) {
-    return text.find(part) != std::string::npos;
-}
-
 // Gap in seconds between connect attempt n and n + 1.
 uint32_t gapAfterAttemptSeconds(const FakeMqtt &mqtt, size_t n) {
     return (mqtt.attemptTimes.at(n + 1) - mqtt.attemptTimes.at(n)) / SECOND_MS;
@@ -502,15 +498,13 @@ void test_mqtt_failure_is_logged_in_plain_words() {
     board.mqtt.dropSession();
     board.mqtt.connectFailures = 1;
     board.mqtt.failureState = 4;
-    std::string log;
-    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
+    LogCapture log;
 
     // When the bridge reconnects
     board.bridge.loop();
 
     // Then the log says what went wrong, not only the code
-    TEST_ASSERT_TRUE(contains(log, "bad credentials"));
-    TEST_ASSERT_TRUE(contains(log, "rc=4"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=connect_failed reason=bad_credentials rc=4"));
 }
 
 void test_mqtt_failure_to_reach_the_broker_is_logged_as_a_network_problem() {
@@ -521,14 +515,13 @@ void test_mqtt_failure_to_reach_the_broker_is_logged_as_a_network_problem() {
     board.mqtt.dropSession();
     board.mqtt.connectFailures = 1;
     board.mqtt.failureState = -2;
-    std::string log;
-    Log::setSink([&](Log::Level, const std::string &text) { log += text; });
+    LogCapture log;
 
     // When the bridge reconnects
     board.bridge.loop();
 
     // Then the log points at the network or TLS connection
-    TEST_ASSERT_TRUE(contains(log, "network/TLS"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=connect_failed reason=network_or_tls_failure rc=-2"));
 }
 
 void test_wifi_loss_during_mqtt_retries_returns_to_the_wifi_reconnect() {
@@ -793,6 +786,7 @@ void test_radio_is_powered_off_once_a_slow_link_has_closed() {
     board.radio.linkChecksUntilClosed = 40; // one check per 100 ms
     board.bridge.begin();
     board.board.armWatchdog();
+    LogCapture log;
 
     // When the boot status request completes
     board.runUntil([&] { return board.published("/task", "waiting"); });
@@ -802,6 +796,7 @@ void test_radio_is_powered_off_once_a_slow_link_has_closed() {
     TEST_ASSERT_FALSE(board.radio.on);
     TEST_ASSERT_EQUAL(0, board.radio.powerOffsWhileLinkUp);
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
+    TEST_ASSERT_FALSE(log.contains("event=link_not_closed"));
 }
 
 void test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_after_the_result_is_published() {
@@ -823,6 +818,7 @@ void test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_af
     // Then the result reached MQTT, the radio was powered off after the bounded wait
     // (WiFi must not share the air with a stuck BLE stack), and the board restarted
     TEST_ASSERT_TRUE(restarted);
+    TEST_ASSERT_TRUE(log.contains("level=error area=BLE event=link_not_closed waited_ms=6000"));
     TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=ble_link_stuck",
                              log.entries.back().line.c_str());
     TEST_ASSERT_TRUE(board.published("/state", "locked"));
@@ -924,6 +920,113 @@ void test_toggle_without_a_known_state_says_why_nothing_was_toggled() {
     TEST_ASSERT_TRUE(log.contains("level=warning area=Command event=toggle_dropped state=timeout"));
 }
 
+void test_reconnect_after_a_session_is_not_a_warning() {
+    // Given a booted bridge
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    LogCapture log;
+
+    // When a lock session has run and WiFi and MQTT are back
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then the reconnect is a debug matter
+    TEST_ASSERT_TRUE(log.contains("level=debug area=WiFi event=rejoining"));
+    TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=reconnecting"));
+    TEST_ASSERT_FALSE(log.contains("level=warning"));
+    TEST_ASSERT_FALSE(log.contains("level=error"));
+}
+
+void test_connections_lost_while_idle_are_warnings() {
+    // Given a bridge that is idle after its boot session
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    LogCapture log;
+
+    // When the broker goes away, and later WiFi
+    board.mqtt.dropSession();
+    board.bridge.loop();
+    TEST_ASSERT_EQUAL(1, log.count("level=warning area=MQTT event=connection_lost"));
+    board.wifi.dropConnection();
+    board.bridge.loop();
+
+    // Then each loss is a warning
+    TEST_ASSERT_EQUAL(1, log.count("level=warning area=WiFi event=connection_lost"));
+}
+
+void test_messages_the_broker_connection_refuses_are_logged_as_failures() {
+    // Given a broker connection that refuses the subscription and every message
+    BridgeOnFakeBoard board;
+    board.mqtt.refusesSubscribe = true;
+    board.mqtt.refusesPublish = true;
+    LogCapture log;
+
+    // When the bridge boots and wants to publish the lock state
+    board.bridge.begin();
+    board.runUntil([&] { return log.contains("topic=home/door/rssi"); });
+
+    // Then the log names what did not get through, and claims nothing else
+    TEST_ASSERT_TRUE(log.contains("level=error area=MQTT event=subscribe_failed topic=home/door/command"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=publish_failed topic=home/door/state value=locked"));
+    TEST_ASSERT_FALSE(log.contains("event=published"));
+    TEST_ASSERT_FALSE(log.contains("event=subscribed"));
+}
+
+void test_accepted_messages_are_logged_with_topic_and_value() {
+    // Given a booted bridge
+    BridgeOnFakeBoard board;
+    LogCapture log;
+
+    // When it has read and published the lock state
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then subscription and messages are in the log
+    TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=subscribed topic=home/door/command"));
+    TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=published topic=home/door/state value=locked"));
+    TEST_ASSERT_FALSE(log.contains("event=publish_failed"));
+}
+
+void test_a_lock_that_gives_no_final_answer_is_a_failure_in_the_log() {
+    struct {
+        bool inRange;
+        const char *line;
+    } cases[] = {
+        {false, "level=error area=Lock event=answer_timeout waited_s=71"},
+        {true, "level=warning area=Lock event=moving_timeout waited_s=71"},
+    };
+    for (const auto &expected : cases) {
+        // Given a lock that is out of range, or one that never stops moving
+        BridgeOnFakeBoard board;
+        board.lock.inRange = expected.inRange;
+        board.lock.lockStatus = 1;
+        LogCapture log;
+
+        // When the bridge boots and asks for the status
+        board.bridge.begin();
+        board.runUntil([&] { return board.published("/task", "waiting"); });
+
+        // Then the log says how long it waited, and for what
+        TEST_ASSERT_TRUE_MESSAGE(log.contains(expected.line), expected.line);
+    }
+}
+
+void test_pair_command_says_that_pairing_is_not_supported() {
+    // Given a booted bridge without a card key
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    LogCapture log;
+
+    // When "6" (pair) arrives
+    board.bridge.onMqttMessage("6");
+    board.bridge.loop();
+
+    // Then the log says that it cannot work, and what is wrong with the card key
+    TEST_ASSERT_TRUE(log.contains("level=warning area=Command event=pairing_not_supported"));
+    TEST_ASSERT_TRUE(log.contains("level=warning area=Command event=card_key_invalid length=0 expected_length=56"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -972,5 +1075,11 @@ int main() {
     RUN_TEST(test_unknown_payload_is_a_warning_that_shows_only_short_payloads);
     RUN_TEST(test_received_and_merged_commands_are_logged_by_name);
     RUN_TEST(test_toggle_without_a_known_state_says_why_nothing_was_toggled);
+    RUN_TEST(test_reconnect_after_a_session_is_not_a_warning);
+    RUN_TEST(test_connections_lost_while_idle_are_warnings);
+    RUN_TEST(test_messages_the_broker_connection_refuses_are_logged_as_failures);
+    RUN_TEST(test_accepted_messages_are_logged_with_topic_and_value);
+    RUN_TEST(test_a_lock_that_gives_no_final_answer_is_a_failure_in_the_log);
+    RUN_TEST(test_pair_command_says_that_pairing_is_not_supported);
     return UNITY_END();
 }
