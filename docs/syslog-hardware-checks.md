@@ -1,0 +1,229 @@
+# Syslog hardware checks
+
+Measurements the syslog work depends on, taken on the board before that code is
+written. The pass rules were fixed before measuring.
+
+## Setup
+
+- PlatformIO platform `espressif32@3.5.0`, Arduino core `3.10006.210326` (1.0.6),
+  NimBLE-Arduino 1.4.3, partitions of this repository, ESP32 dev board.
+- Firmware base: `master` at `9374e9c`.
+- Restart memory, name lookup and TLS error text were measured with a small probe
+  firmware that holds no lock code. So was the delivery time.
+- The heap was measured with a copy of the bridge that can only request the
+  status: the lock commands were removed from the code, MQTT messages were
+  ignored, and the lock address and keys were dummies.
+- For delivery and heap, a plain TCP listener and a local test broker (TLS, one
+  self-signed certificate) ran on a PC on the same WiFi network as the board.
+- None of the test firmware is part of the repository.
+
+## Results
+
+| Check | Verdict | Consequence |
+|---|---|---|
+| Free heap with MQTT over TLS and a second connection | Provisional, not passed | 8 KB buffer and 4 KB batches until the delivery slice confirms or reduces them |
+| Duration of one delivery, and the receiver's close | Pass | Time split below |
+| Name lookup | Pass | Host names can be supported |
+| Memory contents after restart, crash and watchdog reset | Pass | Unsent lines can survive these resets |
+| TLS error text after a failed MQTT connect | Pass | The MQTT failure line can carry it, under the rule below |
+
+## Heap
+
+**Pass rule:** 4 KB batches and an 8 KB buffer when, in every sample, the second
+connection opens, the largest free block with both open is at least 8192 bytes,
+and the lowest free heap over the sessions is at least 20480 bytes. Otherwise
+1 KB batches and a 4 KB buffer.
+
+**Result: provisional, not passed.** Two conditions held in every sample: the
+second connection opened, and the largest free block with both open was 80320
+bytes (at least 8192). The third is open: the lowest free heap over a full status
+session needs the lock connected. No lock was within reach while these samples
+were taken, so no session got as far as connecting. The lowest value seen without
+a lock connection was 108400 bytes.
+
+**Provisional sizes: an 8 KB buffer and 4 KB batches.** The delivery slice
+measures the lowest free heap over at least ten full status sessions in a row,
+with a delivery after each. It keeps these sizes only if that value is at least
+20480 bytes, and otherwise reduces them to the fallback: a 4 KB buffer and 1 KB
+batches.
+
+The planned 8 KB buffer was already reserved. A sample was taken each time MQTT
+over TLS had connected: alone, then with a 4 KB batch allocated and written over
+a second TCP connection. All values are bytes.
+
+| Sample | Free, TLS alone | Free, with second connection | Largest free block with both | Lowest free since boot |
+|---|---|---|---|---|
+| after boot | 139508 | 126496 | 80320 | 123696 |
+| after the first status session, lock not found | 151224 | 138212 | 80320 | 114972 |
+| after the second status session, lock not found | 151036 | 138232 | 80320 | 108400 |
+
+The lowest value fell with each session, while the free heap between sessions
+held at about 151000. Two sessions are too few to say whether it keeps falling.
+The test broker presents one self-signed certificate; a broker with a longer
+certificate chain can need more memory during the handshake.
+
+```cpp
+#include <esp_heap_caps.h>
+
+ESP.getFreeHeap();
+heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+ESP.getMinFreeHeap(); // lowest since boot
+```
+
+## Delivery time
+
+**Pass rule:** every run completes with the receiver's close seen, and the worst
+total is at most 1000 ms. **Result:** 130 of 130 runs completed, the listener
+received every batch in full, and the worst total was 215 ms.
+
+One run is: connect, write the batch, close the sending side, wait until the
+receiver closes. All values are milliseconds as minimum / median / maximum.
+
+| Batch | Condition | Runs | Connect | Write | Wait for close | Total |
+|---|---|---|---|---|---|---|
+| 4 KB | WiFi settled | 30 | 11.8 / 13.5 / 91.6 | 1.5 / 3.2 / 4.9 | 5.8 / 9.2 / 24.5 | 23.0 / 26.8 / 111.7 |
+| 4 KB | first thing after WiFi off and on | 5 | 36.5 / 124.7 / 160.2 | 1.7 / 4.7 / 5.5 | 7.6 / 10.3 / 15.0 | 49.1 / 142.1 / 175.4 |
+| 4 KB | MQTT over TLS connected | 30 | 12.1 / 13.7 / 21.2 | 1.6 / 4.1 / 5.0 | 6.3 / 9.3 / 14.4 | 24.2 / 27.0 / 34.9 |
+| 1 KB | WiFi settled | 30 | 11.7 / 13.8 / 21.9 | 1.3 / 3.3 / 4.0 | 6.1 / 10.0 / 18.7 | 22.1 / 26.4 / 40.8 |
+| 1 KB | first thing after WiFi off and on | 5 | 44.8 / 164.7 / 201.3 | 2.6 / 3.6 / 3.9 | 8.2 / 9.7 / 19.0 | 57.0 / 178.6 / 215.1 |
+| 1 KB | MQTT over TLS connected | 30 | 10.2 / 14.5 / 19.7 | 1.3 / 2.1 / 4.3 | 6.4 / 10.1 / 20.6 | 21.3 / 27.9 / 37.8 |
+
+**Time split within the 2 seconds:** one deadline of 2000 ms for the whole
+attempt. The connect is capped at 1000 ms (the larger of 1000 ms and four times
+the worst measured connect, never above 1500 ms). Writing and waiting for the
+close share whatever remains.
+
+These times are for a receiver on the same network. A receiver behind a router
+was not measured.
+
+### Calls that work
+
+Use the standard socket names from `<lwip/sockets.h>`: `socket`, `fcntl`,
+`connect`, `select`, `getsockopt`, `send`, `shutdown`, `recv`, `close`.
+
+Do not use `lwip_close()` and its raw siblings. With them a closed socket was not
+given back: after 10 deliveries `socket()` failed (the core allows 10 sockets)
+and stayed failing until a restart.
+
+```cpp
+int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+if (connect(fd, (sockaddr *)&address, sizeof(address)) != 0 && errno != EINPROGRESS)
+  fail();
+// select() for writable, then getsockopt(fd, SOL_SOCKET, SO_ERROR, ...) must give 0
+// send() until everything is written; on EAGAIN, select() for writable
+shutdown(fd, SHUT_WR);
+// select() for readable, then recv() until it returns 0: the receiver has closed
+close(fd);
+```
+
+Free heap fell by about 5 KB during the first series of deliveries after a boot,
+and each later series changed it by less than 300 bytes.
+
+## Name lookup
+
+**Pass rule:** a good name resolves, an unknown name ends as a failure, and a
+server that does not answer never stalls the loop (longest gap under 100 ms) and
+ends or can be abandoned.
+
+The lookup was handed to the network task; the loop only polled a flag. Each case
+ran three times with a name not looked up before.
+
+| Case | Result | Time to answer | Longest loop gap |
+|---|---|---|---|
+| Good name | address | 60, 55, 257 ms | 1.3 ms |
+| Unknown name (`.invalid`) | failure | 9, 12, 11 ms | 1.7 ms |
+| Server that does not answer | failure | 20.4, 20.9, 20.9 s | 1.6 ms |
+
+The call always returned `ERR_INPROGRESS`, and handing it over took under 0.1 ms.
+
+For the silent server, all three server entries were set on the board to the
+board's own address, so that no answer can arrive. Runs in which the chosen
+address turned out to be answered were discarded.
+
+A silent server is only reported after about 21 seconds. Code that gives up after
+5 seconds must keep the callback's context alive, because the callback still
+arrives later.
+
+```cpp
+#include <lwip/dns.h>
+#include <lwip/tcpip.h>
+
+// runs on the network task
+static void startLookup(void *arg)
+{
+  Lookup *l = (Lookup *)arg;
+  err_t result = dns_gethostbyname(l->name, &l->address, onLookupAnswer, l);
+  if (result != ERR_INPROGRESS)
+    finish(l, result == ERR_OK); // answered at once
+}
+
+// onLookupAnswer(const char *name, const ip_addr_t *address, void *arg):
+// a null address means failure.
+
+tcpip_callback_with_block(startLookup, &lookup, 1); // from the loop, then poll
+```
+
+## Restart memory
+
+**Pass rule:** all 8192 bytes unchanged in every run of all three reset kinds.
+
+An 8 KB block marked `__NOINIT_ATTR` was filled with a pattern, the reset was
+triggered, and the block was compared after the next start, after Bluetooth had
+been initialised once and WiFi joined.
+
+| Trigger | Runs | Reset reason reported | Bytes unchanged |
+|---|---|---|---|
+| `ESP.restart()`, WiFi off | 3 | `ESP_RST_SW` | 8192 in every run |
+| `ESP.restart()`, WiFi on | 3 | `ESP_RST_SW` | 8192 in every run |
+| `abort()` | 3 | `ESP_RST_PANIC` | 8192 in every run |
+| write to address 0 | 3 | `ESP_RST_PANIC` | 8192 in every run |
+| task watchdog | 3 | `ESP_RST_TASK_WDT` | 8192 in every run |
+
+```cpp
+#include <esp_attr.h>
+#include <esp_system.h> // esp_reset_reason()
+
+static __NOINIT_ATTR uint8_t block[8192];
+```
+
+### Reset through the USB serial adapter (EN line)
+
+Measured three times: the chip reports `ESP_RST_POWERON`, and the content is
+lost (22 to 36 of 8192 bytes matched, which is chance). Opening the serial port
+with DTR and RTS deasserted did not reset the board.
+
+## TLS error text
+
+**Pass rule:** after a failed `PubSubClient::connect`, `lastError()` returns the
+same negative mbedTLS code and text as after a failed direct TLS connect.
+
+The failed handshakes ran against a server on the board that answers in plain
+text. The successful connect used an MQTT broker over TLS.
+
+| After | `lastError()` |
+|---|---|
+| connect to a closed port | `-1`, no meaningful text |
+| failed handshake, direct | `-29184` (`MBEDTLS_ERR_SSL_INVALID_RECORD`), with its text |
+| failed handshake through `PubSubClient`, `state()` -2 | the same code and text |
+| successful connect | a positive number (the socket), with text of an unrelated error |
+
+**Rule for using the text:** only when `state()` is -2 and the code is negative
+and not `-1`. A successful connect does not clear the value.
+
+```cpp
+WiFiClientSecure secure;
+secure.setInsecure();
+secure.setHandshakeTimeout(5); // seconds; the default is 120, and a timeout gives -1
+
+char text[128] = "";
+int code = secure.lastError(text, sizeof(text));
+```
+
+## Not measured
+
+- **Lowest free heap over a full status session**, with the lock connected. The
+  delivery slice measures it; the buffer and batch sizes are provisional until
+  then.
+- A real power cut.
+- Delivery to a receiver behind a router, or to one that reads slowly.
