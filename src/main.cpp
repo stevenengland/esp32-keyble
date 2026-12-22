@@ -81,7 +81,7 @@ public:
     int pwrScan = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_SCAN);
     int pwrDef = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT);
     // all should show index7, aka +9dbm
-    Log::line("# BLE: Power Settings: ADV/SCAN/DEFAULT -- " + Log::decimal(pwrAdv) + "/" + Log::decimal(pwrScan) + "/" + Log::decimal(pwrDef));
+    Log::debug("BLE", "tx_power", {{"adv", pwrAdv}, {"scan", pwrScan}, {"default", pwrDef}});
   }
   void powerOff() override { NimBLEDevice::deinit(false); }
   bool linkIsUp() override

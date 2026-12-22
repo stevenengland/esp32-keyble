@@ -42,9 +42,6 @@ void info(const char *area, const char *event, Fields fields = {});
 void debug(const char *area, const char *event, Fields fields = {});
 void trace(const char *area, const char *event, Fields fields = {});
 
-void print(const std::string &text);
-void line(const std::string &text);
-
 // Decimal text of a number (the ESP32 toolchain has no std::to_string).
 std::string decimal(long long value);
 } // namespace Log

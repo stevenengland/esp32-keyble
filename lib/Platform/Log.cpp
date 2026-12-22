@@ -138,14 +138,6 @@ void Log::trace(const char *area, const char *event, Fields fields) {
     write(Level::Trace, area, event, fields);
 }
 
-void Log::print(const std::string &text) {
-    sink()(Level::Info, text);
-}
-
-void Log::line(const std::string &text) {
-    sink()(Level::Info, text);
-}
-
 std::string Log::decimal(long long value) {
     std::string text;
     appendDecimal(text, value);

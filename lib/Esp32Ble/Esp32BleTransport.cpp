@@ -20,21 +20,31 @@ const uint16_t SCAN_WINDOW_MS = 160;
 
 // NimBLE reports HCI error codes as 0x200 + code.
 const int HCI_ERROR_BASE = 0x200;
+const int HCI_LOCAL_HOST_TERMINATED = 0x16;
 
 const char *describeHciError(int reason) {
     switch (reason - HCI_ERROR_BASE) {
         case 0x08: return "connection timeout";
         case 0x13: return "remote user terminated";
-        case 0x16: return "local host terminated";
+        case HCI_LOCAL_HOST_TERMINATED: return "local host terminated";
         case 0x3E: return "failed to establish";
         default: return "see Bluetooth HCI error codes";
     }
 }
 
-std::string describeReason(int reason) {
+void logLinkDown(int reason) {
+    // Below the base the number is an error of NimBLE itself, not an HCI code.
+    if (reason < HCI_ERROR_BASE) {
+        Log::warning("BLE", "link_lost", {{"reason", reason}});
+        return;
+    }
     char hciCode[8];
     snprintf(hciCode, sizeof(hciCode), "0x%02X", reason - HCI_ERROR_BASE);
-    return Log::decimal(reason) + " (HCI " + hciCode + ": " + describeHciError(reason) + ")";
+    // The bridge closes the link itself at the end of every session, so that is no warning.
+    const bool closedByBridge = reason - HCI_ERROR_BASE == HCI_LOCAL_HOST_TERMINATED;
+    auto *log = closedByBridge ? Log::info : Log::warning;
+    log("BLE", closedByBridge ? "link_closed" : "link_lost",
+        {{"reason", reason}, {"hci", hciCode}, {"cause", describeHciError(reason)}});
 }
 } // namespace
 
@@ -62,7 +72,7 @@ void Esp32BleTransport::startScan(uint32_t durationSeconds) {
     scan->setInterval(SCAN_INTERVAL_MS);
     scan->setWindow(SCAN_WINDOW_MS);
     if (!scan->start(durationSeconds, onScanEnded, false))
-        Log::line("# BLE: scan could not be started");
+        Log::error("BLE", "scan_start_failed");
 }
 
 void Esp32BleTransport::stopScan() {
@@ -74,7 +84,7 @@ bool Esp32BleTransport::connect(const std::string &address) {
     ble_gap_event_listener_register(&gapListener, &Esp32BleTransport::onGapEvent, this);
     // The lock has a public address.
     if (!client->connect(NimBLEAddress(address, BLE_ADDR_PUBLIC))) {
-        Log::line("# BLE: connect failed, NimBLE error " + Log::decimal(client->getLastError()));
+        Log::warning("BLE", "connect_failed", {{"nimble_error", client->getLastError()}});
         return false;
     }
     return true;
@@ -89,11 +99,11 @@ bool Esp32BleTransport::openLockChannel() {
 
 void Esp32BleTransport::write(const std::string &fragment) {
     if (sendChar == nullptr) {
-        Log::line("# BLE: write skipped, no lock channel");
+        Log::warning("BLE", "write_failed", {{"reason", "no_lock_channel"}});
         return;
     }
     if (!sendChar->writeValue((const uint8_t *) (fragment.c_str()), 16, true))
-        Log::line("# BLE: write failed");
+        Log::warning("BLE", "write_failed", {{"reason", "write_error"}});
 }
 
 void Esp32BleTransport::disconnect() {
@@ -133,7 +143,7 @@ NimBLEClient *Esp32BleTransport::clientForNextConnection() {
 // Returns false (after logging why) if any step fails; never leaves a null channel.
 bool Esp32BleTransport::discoverLockChannel() {
     if (bleClient == nullptr || !bleClient->isConnected()) {
-        Log::line("# BLE: no lock channel, link is down");
+        Log::warning("BLE", "discovery_failed", {{"reason", "link_down"}});
         return false;
     }
 
@@ -148,11 +158,13 @@ bool Esp32BleTransport::discoverLockChannel() {
     stopDiscoveryTimer();
 
     if (comm == nullptr)
-        Log::line("# BLE: lock service not found, NimBLE error " + Log::decimal(bleClient->getLastError()));
+        Log::warning("BLE", "discovery_failed",
+                     {{"reason", "service_not_found"}, {"nimble_error", bleClient->getLastError()}});
     else if (sendChar == nullptr || recvChar == nullptr)
-        Log::line("# BLE: lock characteristics not found");
+        Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_not_found"}});
     else if (!subscribed)
-        Log::line("# BLE: subscribing to lock notifications failed, NimBLE error " + Log::decimal(bleClient->getLastError()));
+        Log::warning("BLE", "discovery_failed",
+                     {{"reason", "subscribe_failed"}, {"nimble_error", bleClient->getLastError()}});
     return subscribed;
 }
 
@@ -168,7 +180,7 @@ void Esp32BleTransport::stopDiscoveryTimer() {
 
 void Esp32BleTransport::onDiscoveryTimeout(TimerHandle_t timer) {
     auto *self = static_cast<Esp32BleTransport *>(pvTimerGetTimerID(timer));
-    Log::line("# BLE: service discovery timed out, dropping the link");
+    Log::warning("BLE", "discovery_timeout");
     self->disconnect();
 }
 
@@ -176,6 +188,6 @@ void Esp32BleTransport::onDiscoveryTimeout(TimerHandle_t timer) {
 // client callbacks do not receive the disconnect reason, this does.
 int Esp32BleTransport::onGapEvent(struct ble_gap_event *event, void *) {
     if (event->type == BLE_GAP_EVENT_DISCONNECT)
-        Log::line("# BLE: link lost, reason " + describeReason(event->disconnect.reason));
+        logLinkDown(event->disconnect.reason);
     return 0;
 }
