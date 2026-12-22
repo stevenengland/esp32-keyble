@@ -51,11 +51,11 @@ The planned 8 KB buffer was already reserved. A sample was taken each time MQTT
 over TLS had connected: alone, then with a 4 KB batch allocated and written over
 a second TCP connection. All values are bytes.
 
-| Sample | Free, TLS alone | Free, with second connection | Largest free block with both | Lowest free since boot |
-|---|---|---|---|---|
-| after boot | 139508 | 126496 | 80320 | 123696 |
-| after the first status session, lock not found | 151224 | 138212 | 80320 | 114972 |
-| after the second status session, lock not found | 151036 | 138232 | 80320 | 108400 |
+| Sample | Free, TLS alone | Largest free block, TLS alone | Free, with second connection | Largest free block with both | Lowest free since boot |
+|---|---|---|---|---|---|
+| after boot | 139508 | 80320 | 126496 | 80320 | 123696 |
+| after the first status session, lock not found | 151224 | 80320 | 138212 | 80320 | 114972 |
+| after the second status session, lock not found | 151036 | 80320 | 138232 | 80320 | 108400 |
 
 The lowest value fell with each session, while the free heap between sessions
 held at about 151000. Two sessions are too few to say whether it keeps falling.
@@ -136,6 +136,7 @@ ran three times with a name not looked up before.
 | Server that does not answer | failure | 20.4, 20.9, 20.9 s | 1.6 ms |
 
 The call always returned `ERR_INPROGRESS`, and handing it over took under 0.1 ms.
+The probe checked only that an address came back, not its value.
 
 For the silent server, all three server entries were set on the board to the
 board's own address, so that no answer can arrive. Runs in which the chosen
@@ -159,7 +160,9 @@ static void startLookup(void *arg)
 }
 
 // onLookupAnswer(const char *name, const ip_addr_t *address, void *arg):
-// a null address means failure.
+// a null address means failure. Otherwise copy *address into the context before
+// setting the done flag: after ERR_INPROGRESS the answer arrives only here,
+// l->address is not filled, and the pointer must not be kept.
 
 tcpip_callback_with_block(startLookup, &lookup, 1); // from the loop, then poll
 ```
@@ -176,9 +179,9 @@ been initialised once and WiFi joined.
 |---|---|---|---|
 | `ESP.restart()`, WiFi off | 3 | `ESP_RST_SW` | 8192 in every run |
 | `ESP.restart()`, WiFi on | 3 | `ESP_RST_SW` | 8192 in every run |
-| `abort()` | 3 | `ESP_RST_PANIC` | 8192 in every run |
-| write to address 0 | 3 | `ESP_RST_PANIC` | 8192 in every run |
-| task watchdog | 3 | `ESP_RST_TASK_WDT` | 8192 in every run |
+| `abort()`, WiFi off | 3 | `ESP_RST_PANIC` | 8192 in every run |
+| write to address 0, WiFi off | 3 | `ESP_RST_PANIC` | 8192 in every run |
+| task watchdog, WiFi off | 3 | `ESP_RST_TASK_WDT` | 8192 in every run |
 
 ```cpp
 #include <esp_attr.h>
@@ -211,6 +214,13 @@ text. The successful connect used an MQTT broker over TLS.
 **Rule for using the text:** only when `state()` is -2 and the code is negative
 and not `-1`. A successful connect does not clear the value.
 
+Network codes, -0x42 to -0x52 (-66 to -82), pass this rule but have no text: the
+core is built without `MBEDTLS_NET_C`, so `mbedtls_strerror` gives only
+`UNKNOWN ERROR CODE` with the number in hex. A connection that is reset or lost
+during the handshake can end with such a code, so the failure line must carry the
+code and not rely on the text. The core printed this for -76 and -78 on an
+already open connection; a handshake ending that way was not measured.
+
 ```cpp
 WiFiClientSecure secure;
 secure.setInsecure();
@@ -226,4 +236,5 @@ int code = secure.lastError(text, sizeof(text));
   delivery slice measures it; the buffer and batch sizes are provisional until
   then.
 - A real power cut.
+- A crash or a watchdog reset while WiFi is on.
 - Delivery to a receiver behind a router, or to one that reads slowly.
