@@ -8,6 +8,7 @@
 #include <vector>
 #include "BleTransport.h"
 #include "Clock.h"
+#include "Log.h"
 #include "eQ3_util.h"
 
 // An eQ-3 Smart Lock on the other end of the radio. It speaks the keyble
@@ -51,6 +52,7 @@ public:
     bool acceptsConnections = true;
     std::vector<std::string> otherDevices; // other advertisers heard on every scan
     bool channelOpens = true; // false: service/characteristic discovery fails
+    bool scanStarts = true; // false: the stack refuses the scan, which the board transport logs
     bool repeatSecurityCounter = false; // the lock's answers do not count up
     // The lock never sends the STATUS_INFO answer to the next N status requests.
     int statusInfoAnswersToLose = 0;
@@ -89,6 +91,10 @@ public:
 
     void startScan(uint32_t durationSeconds) override {
         scans++;
+        if (!scanStarts) {
+            Log::error("BLE", "scan_start_failed");
+            return;
+        }
         scanning = true;
         scanEndsAt = (clock ? clock->millis() : 0) + durationSeconds * 1000;
         for (const std::string &other : otherDevices)

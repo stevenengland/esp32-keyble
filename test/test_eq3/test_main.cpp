@@ -414,6 +414,27 @@ void test_advertisement_arriving_after_the_session_ended_is_ignored() {
     TEST_ASSERT_EQUAL(0, radio.connectAttempts);
 }
 
+void test_refused_scan_is_not_logged_as_started_after_its_error() {
+    // Given a Bluetooth stack that refuses to start a scan
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.scanStarts = false;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    LogCapture log;
+
+    // When a status request needs the lock
+    keyble.updateInfo();
+
+    // Then the error follows the scan it belongs to, so the log does not read as recovered
+    std::string scanLines;
+    for (const LogCapture::Entry &entry : log.entries)
+        if (entry.line.find("event=scan_") != std::string::npos)
+            scanLines += entry.line + "\n";
+    TEST_ASSERT_EQUAL_STRING("level=info area=BLE event=scan_started address=00:1a:22:aa:bb:cc\n"
+                             "level=error area=BLE event=scan_start_failed\n",
+                             scanLines.c_str());
+}
+
 void test_scan_that_misses_the_lock_is_logged_with_the_devices_seen() {
     // Given a lock that is not advertising while three other devices are
     FakeClock clock;
@@ -690,6 +711,7 @@ int main() {
     RUN_TEST(test_fragment_is_not_written_again_before_5_seconds_pass);
     RUN_TEST(test_fragment_is_written_again_until_the_lock_answers);
     RUN_TEST(test_advertisement_arriving_after_the_session_ended_is_ignored);
+    RUN_TEST(test_refused_scan_is_not_logged_as_started_after_its_error);
     RUN_TEST(test_scan_that_misses_the_lock_is_logged_with_the_devices_seen);
     RUN_TEST(test_scan_that_hears_nothing_is_logged_as_a_silent_radio);
     RUN_TEST(test_scan_is_started_again_while_the_lock_is_not_found);

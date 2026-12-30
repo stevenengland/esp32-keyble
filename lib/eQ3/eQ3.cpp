@@ -210,8 +210,9 @@ void eQ3::exchangeNonces() {
 // -----------------------------------------------------------------------------
 void eQ3::connect() {
     state.connectionState = SCANNING;
-    startScan();
+    // Logged first: a stack that refuses the scan logs an error, which must come after this.
     Log::info("BLE", "scan_started", {{"address", address}});
+    startScan();
 }
 
 void eQ3::startScan() {
