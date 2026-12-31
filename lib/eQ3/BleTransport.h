@@ -33,7 +33,10 @@ public:
     virtual bool openLockChannel() = 0;
     // Writes one 16-byte message fragment.
     virtual void write(const std::string &fragment) = 0;
+    // Gives up a link that cannot be used.
     virtual void disconnect() = 0;
+    // Drops the link because the session is over, the only close that is expected.
+    virtual void closeAtSessionEnd() = 0;
 };
 
 #endif // DOOR_OPENER_BLE_TRANSPORT_H

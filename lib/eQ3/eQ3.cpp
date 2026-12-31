@@ -241,7 +241,7 @@ void eQ3::endSession() {
     if (state.connectionState == SCANNING)
         transport.stopScan();
     else if (state.connectionState >= CONNECTING)
-        transport.disconnect();
+        transport.closeAtSessionEnd();
     resetConnection();
 }
 

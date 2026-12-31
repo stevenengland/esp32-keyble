@@ -1067,6 +1067,7 @@ void test_a_status_session_can_be_followed_at_info() {
         "area=BLE event=lock_connected",
         "area=Lock event=state_received state=locked code=3",
         "area=Command event=session_finished state=locked duration_s=",
+        "area=BLE event=link_closed reason=534",
         "area=MQTT event=result_published state=locked battery=good rssi=-70",
     });
     const std::regex format("level=(error|warning|info|debug|trace) "

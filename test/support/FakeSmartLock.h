@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "BleLinkLog.h"
 #include "BleTransport.h"
 #include "Clock.h"
 #include "Log.h"
@@ -128,14 +129,12 @@ public:
         respondTo(fragment);
     }
 
-    void disconnect() override {
-        if (!connected)
-            return;
-        connected = false;
-        later([this] { listener->onDisconnected(); });
-    }
+    void disconnect() override { dropLink(false); }
+
+    void closeAtSessionEnd() override { dropLink(true); }
 
 private:
+    static constexpr int HCI_LOCAL_HOST_TERMINATED_REASON = 0x216; // as NimBLE numbers it
     static constexpr uint8_t FRAGMENT_ACK = 0x00;
     static constexpr uint8_t CONNECTION_REQUEST = 0x02;
     static constexpr uint8_t CONNECTION_INFO = 0x03;
@@ -145,6 +144,15 @@ private:
     static constexpr uint8_t STATUS_REQUEST = 0x82;
     static constexpr uint8_t STATUS_INFO = 0x83;
     static constexpr uint8_t COMMAND = 0x87;
+
+    void dropLink(bool atSessionEnd) {
+        if (!connected)
+            return;
+        connected = false;
+        // As the board's transport does when the stack reports the end of the link.
+        logLinkDown(HCI_LOCAL_HOST_TERMINATED_REASON, atSessionEnd);
+        later([this] { listener->onDisconnected(); });
+    }
 
     void later(std::function<void()> event) { pending.push_back(event); }
 

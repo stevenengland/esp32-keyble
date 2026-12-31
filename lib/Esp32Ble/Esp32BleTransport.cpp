@@ -1,8 +1,7 @@
 #include "Esp32BleTransport.h"
+#include "BleLinkLog.h"
 #include "eQ3.h"
 #include "Log.h"
-
-#include <stdio.h>
 
 namespace {
 BleTransportListener *notifyListener = nullptr;
@@ -17,35 +16,6 @@ void onScanEnded(NimBLEScanResults results) {
 // through), so both are the same: scan continuously.
 const uint16_t SCAN_INTERVAL_MS = 160;
 const uint16_t SCAN_WINDOW_MS = 160;
-
-// NimBLE reports HCI error codes as 0x200 + code.
-const int HCI_ERROR_BASE = 0x200;
-const int HCI_LOCAL_HOST_TERMINATED = 0x16;
-
-const char *describeHciError(int reason) {
-    switch (reason - HCI_ERROR_BASE) {
-        case 0x08: return "connection timeout";
-        case 0x13: return "remote user terminated";
-        case HCI_LOCAL_HOST_TERMINATED: return "local host terminated";
-        case 0x3E: return "failed to establish";
-        default: return "see Bluetooth HCI error codes";
-    }
-}
-
-void logLinkDown(int reason) {
-    // Below the base the number is an error of NimBLE itself, not an HCI code.
-    if (reason < HCI_ERROR_BASE) {
-        Log::warning("BLE", "link_lost", {{"reason", reason}});
-        return;
-    }
-    char hciCode[8];
-    snprintf(hciCode, sizeof(hciCode), "0x%02X", reason - HCI_ERROR_BASE);
-    // The bridge closes the link itself at the end of every session, so that is no warning.
-    const bool closedByBridge = reason - HCI_ERROR_BASE == HCI_LOCAL_HOST_TERMINATED;
-    auto *log = closedByBridge ? Log::info : Log::warning;
-    log("BLE", closedByBridge ? "link_closed" : "link_lost",
-        {{"reason", reason}, {"hci", hciCode}, {"cause", describeHciError(reason)}});
-}
 } // namespace
 
 Esp32BleTransport::Esp32BleTransport() {
@@ -81,6 +51,7 @@ void Esp32BleTransport::stopScan() {
 
 bool Esp32BleTransport::connect(const std::string &address) {
     NimBLEClient *client = clientForNextConnection();
+    sessionCloseRequested = false; // whatever the last connection was asked does not count for this one
     ble_gap_event_listener_register(&gapListener, &Esp32BleTransport::onGapEvent, this);
     // The lock has a public address.
     if (!client->connect(NimBLEAddress(address, BLE_ADDR_PUBLIC))) {
@@ -109,6 +80,11 @@ void Esp32BleTransport::write(const std::string &fragment) {
 void Esp32BleTransport::disconnect() {
     if (bleClient != nullptr)
         bleClient->disconnect();
+}
+
+void Esp32BleTransport::closeAtSessionEnd() {
+    sessionCloseRequested = true; // before the call: the stack can report the end at once
+    disconnect();
 }
 
 void Esp32BleTransport::onResult(NimBLEAdvertisedDevice *advertisedDevice) {
@@ -186,8 +162,9 @@ void Esp32BleTransport::onDiscoveryTimeout(TimerHandle_t timer) {
 
 // Runs on the NimBLE host task for every GAP event of every connection. The
 // client callbacks do not receive the disconnect reason, this does.
-int Esp32BleTransport::onGapEvent(struct ble_gap_event *event, void *) {
+int Esp32BleTransport::onGapEvent(struct ble_gap_event *event, void *arg) {
+    auto *self = static_cast<Esp32BleTransport *>(arg);
     if (event->type == BLE_GAP_EVENT_DISCONNECT)
-        logLinkDown(event->disconnect.reason);
+        logLinkDown(event->disconnect.reason, self->sessionCloseRequested.exchange(false));
     return 0;
 }

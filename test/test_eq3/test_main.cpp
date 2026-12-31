@@ -414,6 +414,50 @@ void test_advertisement_arriving_after_the_session_ended_is_ignored() {
     TEST_ASSERT_EQUAL(0, radio.connectAttempts);
 }
 
+void test_closing_the_link_at_the_end_of_a_session_is_routine() {
+    // Given a lock that answered a status request and is still connected
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+    LogCapture log;
+
+    // When the session ends
+    keyble.endSession();
+
+    // Then the end of the link is logged at info, as closed
+    TEST_ASSERT_TRUE(log.contains("level=info area=BLE event=link_closed reason=534 hci=0x16"));
+    TEST_ASSERT_FALSE(log.contains("event=link_lost"));
+}
+
+void test_a_link_end_is_routine_only_for_an_expected_close_by_this_side() {
+    // Given ways a link can end, as NimBLE numbers them (0x200 + HCI code)
+    struct {
+        int reason;
+        bool closedAtSessionEnd;
+        const char *line;
+    } cases[] = {
+        {0x216, true, "level=info area=BLE event=link_closed reason=534 hci=0x16 cause=\"local host terminated\""},
+        {0x216, false, "level=warning area=BLE event=link_lost reason=534 hci=0x16 cause=\"local host terminated\""},
+        {0x208, true, "level=warning area=BLE event=link_lost reason=520 hci=0x08 cause=\"connection timeout\""},
+        {0x213, false,
+         "level=warning area=BLE event=link_lost reason=531 hci=0x13 cause=\"remote user terminated\""},
+        {13, true, "level=warning area=BLE event=link_lost reason=13"},
+    };
+    for (const auto &expected : cases) {
+        LogCapture log;
+
+        // When the end of the link is logged
+        logLinkDown(expected.reason, expected.closedAtSessionEnd);
+
+        // Then one line tells whether it was expected
+        TEST_ASSERT_EQUAL(1, log.entries.size());
+        TEST_ASSERT_EQUAL_STRING(expected.line, log.entries[0].line.c_str());
+    }
+}
+
 void test_refused_scan_is_not_logged_as_started_after_its_error() {
     // Given a Bluetooth stack that refuses to start a scan
     FakeClock clock;
@@ -540,6 +584,9 @@ void test_failed_channel_discovery_drops_the_connection_without_talking_to_the_l
     TEST_ASSERT_TRUE(radio.received.empty());
     TEST_ASSERT_EQUAL(LOCK_STATUS_AWAITING_ANSWER, keyble.report().status);
     TEST_ASSERT_TRUE(log.contains("level=warning area=BLE event=channel_open_failed"));
+    // and dropping the link for that is no routine close
+    TEST_ASSERT_TRUE(log.contains("level=warning area=BLE event=link_lost reason=534 hci=0x16"));
+    TEST_ASSERT_FALSE(log.contains("event=link_closed"));
 }
 
 void test_lock_can_be_used_again_after_a_failed_channel_discovery() {
@@ -718,6 +765,8 @@ int main() {
     RUN_TEST(test_command_completes_when_the_lock_shows_up_after_a_missed_scan);
     RUN_TEST(test_finding_the_lock_is_not_reported_as_a_missed_scan);
     RUN_TEST(test_failed_channel_discovery_drops_the_connection_without_talking_to_the_lock);
+    RUN_TEST(test_closing_the_link_at_the_end_of_a_session_is_routine);
+    RUN_TEST(test_a_link_end_is_routine_only_for_an_expected_close_by_this_side);
     RUN_TEST(test_lock_can_be_used_again_after_a_failed_channel_discovery);
     RUN_TEST(test_unsolicited_status_change_does_not_drop_the_unanswered_status_request);
     RUN_TEST(test_second_status_change_after_a_command_does_not_drop_the_status_request_it_follows);

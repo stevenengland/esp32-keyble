@@ -2,6 +2,7 @@
 #define ESP32_BLE_TRANSPORT_H
 
 #include <NimBLEDevice.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/timers.h>
 #include "BleTransport.h"
@@ -28,6 +29,7 @@ public:
     bool openLockChannel() override;
     void write(const std::string &fragment) override;
     void disconnect() override;
+    void closeAtSessionEnd() override;
 
     void onResult(NimBLEAdvertisedDevice *advertisedDevice) override;
     void onConnect(NimBLEClient *client) override;
@@ -54,6 +56,8 @@ private:
     // The stack forgets GAP listeners whenever it restarts, so this is registered
     // again on every connect().
     ble_gap_event_listener gapListener = {};
+    // Set by the task that ends a session, taken by onGapEvent() on the NimBLE host task.
+    std::atomic<bool> sessionCloseRequested{false};
 };
 
 #endif // ESP32_BLE_TRANSPORT_H

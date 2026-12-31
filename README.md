@@ -58,7 +58,8 @@ level=info area=Lock event=state_received state=locked code=3
 - The areas are `Boot`, `WiFi`, `MQTT`, `BLE`, `Lock`, `Command` and `Log`.
 - A value with spaces or special characters is quoted and escaped.
 - `event=link_closed` is normal: the bridge closes the Bluetooth link itself
-  after each session. `event=link_lost` is not: the link broke, for example
+  after each session. `event=link_lost` is not: the link broke, or had to be
+  given up because the lock did not respond as expected, for example
   `level=warning area=BLE event=link_lost reason=520 hci=0x08 cause="connection timeout"`.
 - Before the bridge restarts itself it logs `event=restart reason=<reason>`,
   with the reason `wifi_join_failed`, `broker_unreachable` or `ble_link_stuck`.
