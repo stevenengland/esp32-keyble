@@ -45,8 +45,9 @@ command 1 and logs every step. Other commands are not accepted over serial.
 
 ### Log lines
 
-Every line on the serial port has the form
-`level=<level> area=<area> event=<event> <name>=<value> ...`, for example:
+Every bridge log line on the serial port has the form
+`level=<level> area=<area> event=<event> <name>=<value> ...`. Boot output and
+library diagnostics share the port in their own formats. An example line:
 
 ```
 level=info area=Lock event=state_received state=locked code=3
