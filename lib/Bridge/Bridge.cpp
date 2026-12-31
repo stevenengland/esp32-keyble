@@ -242,7 +242,7 @@ bool Bridge::setupMqtt() {
             firstFailureAt = clock.millis();
         }
         if (clock.millis() - firstFailureAt >= MQTT_LAST_RESORT_RESTART_MS) {
-            restartBoard("broker_unreachable");
+            restartBoard("mqtt_connect_failed");
         }
         Log::debug("MQTT", "retry_scheduled", {{"delay_s", retryDelay / 1000}});
         if (!waitWhileWifiIsUp(retryDelay)) {

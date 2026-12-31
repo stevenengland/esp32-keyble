@@ -577,6 +577,7 @@ void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
     board.board.armWatchdog();
     board.mqtt.dropSession();
     board.mqtt.connectFailures = FAILS_FOREVER;
+    board.mqtt.failureState = 4; // the broker answers every time, and refuses the password
     uint32_t start = board.clock.millis();
     LogCapture log;
 
@@ -593,7 +594,8 @@ void test_broker_down_for_30_minutes_with_wifi_up_restarts_the_board() {
     TEST_ASSERT_TRUE(restarted);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(MQTT_LAST_RESORT_MS, waited);
     TEST_ASSERT_LESS_THAN_UINT32(MQTT_LAST_RESORT_MS + 2 * 60 * SECOND_MS, waited);
-    TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=broker_unreachable",
+    // The reason holds for every cause: the connect_failed warnings before it name it.
+    TEST_ASSERT_EQUAL_STRING("level=error area=Boot event=restart reason=mqtt_connect_failed",
                              log.entries.back().line.c_str());
     TEST_ASSERT_LESS_THAN_UINT32(WATCHDOG_PERIOD_MS, board.board.longestUnfedMs());
 }

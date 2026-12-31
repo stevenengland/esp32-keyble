@@ -63,7 +63,7 @@ level=info area=Lock event=state_received state=locked code=3
   given up because the lock did not respond as expected, for example
   `level=warning area=BLE event=link_lost reason=520 hci=0x08 cause="connection timeout"`.
 - Before the bridge restarts itself it logs `event=restart reason=<reason>`,
-  with the reason `wifi_join_failed`, `broker_unreachable` or `ble_link_stuck`.
+  with the reason `wifi_join_failed`, `mqtt_connect_failed` or `ble_link_stuck`.
 
 Step by step setup:
 
