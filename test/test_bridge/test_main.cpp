@@ -972,7 +972,7 @@ void test_messages_the_broker_connection_refuses_are_logged_as_failures() {
     TEST_ASSERT_TRUE(log.contains("level=error area=MQTT event=subscribe_failed topic=home/door/command"));
     TEST_ASSERT_TRUE(log.contains("level=warning area=MQTT event=publish_failed topic=home/door/state value=locked"));
     TEST_ASSERT_FALSE(log.contains("event=published"));
-    TEST_ASSERT_FALSE(log.contains("event=subscribed"));
+    TEST_ASSERT_FALSE(log.contains("event=subscribe_sent"));
     TEST_ASSERT_FALSE(log.contains("event=result_published"));
 }
 
@@ -986,7 +986,7 @@ void test_accepted_messages_are_logged_with_topic_and_value() {
     board.runUntil([&] { return board.published("/task", "waiting"); });
 
     // Then subscription and messages are in the log
-    TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=subscribed topic=home/door/command"));
+    TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=subscribe_sent topic=home/door/command"));
     TEST_ASSERT_TRUE(log.contains("level=debug area=MQTT event=published topic=home/door/state value=locked"));
     TEST_ASSERT_FALSE(log.contains("event=publish_failed"));
 }

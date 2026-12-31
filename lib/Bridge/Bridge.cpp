@@ -229,7 +229,7 @@ bool Bridge::setupMqtt() {
             Log::info("MQTT", "connected");
             std::string topic = config.mqttTopic + MQTT_SUB;
             if (mqtt.subscribe(topic))
-                Log::debug("MQTT", "subscribed", {{"topic", topic}});
+                Log::debug("MQTT", "subscribe_sent", {{"topic", topic}}); // the client ignores the acknowledgement
             else
                 Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
             return true;
