@@ -20,8 +20,6 @@ const char COMMAND_PAIR = '6';
 
 // Published to the command topic before a command runs, so that a reboot does not repeat it.
 const std::string COMMAND_RESET = "0";
-// A longer unknown payload may be a key or password sent by mistake, so it is not logged.
-const size_t LOGGED_PAYLOAD_MAX_LENGTH = 6;
 
 const size_t CARD_KEY_LENGTH = 56;
 
@@ -86,13 +84,6 @@ const char *commandName(char command) {
     }
 }
 
-void logUnknownPayload(const std::string &payload) {
-    if (payload.size() <= LOGGED_PAYLOAD_MAX_LENGTH)
-        Log::warning("Command", "command_unknown", {{"payload", payload}, {"length", payload.size()}});
-    else
-        Log::warning("Command", "command_unknown", {{"length", payload.size()}});
-}
-
 bool isKnownLockState(int status) {
     return status == 2 || status == 3 || status == 4; // unlocked, locked, open
 }
@@ -154,7 +145,8 @@ void Bridge::onMqttMessage(const std::string &payload) {
     } else if (payload == COMMAND_RESET) {
         Log::debug("Command", "command_reset_seen");
     } else {
-        logUnknownPayload(payload);
+        // Never the payload itself: a key or password can be sent here by mistake.
+        Log::warning("Command", "command_unknown", {{"length", payload.size()}});
     }
 }
 

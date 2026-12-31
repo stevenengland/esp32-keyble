@@ -865,17 +865,15 @@ void test_own_command_reset_coming_back_is_one_debug_line() {
     TEST_ASSERT_EQUAL_STRING("level=debug area=Command event=command_reset_seen", log.entries[0].line.c_str());
 }
 
-void test_unknown_payload_is_a_warning_that_shows_only_short_payloads() {
-    // Given
+void test_unknown_payload_is_a_warning_that_never_shows_the_payload() {
+    // Given payloads of any size: a password or key can be sent to the command topic by mistake
     struct {
         const char *payload;
         const char *line;
     } cases[] = {
-        {"lock", "level=warning area=Command event=command_unknown payload=lock length=4"},
-        {"", "level=warning area=Command event=command_unknown payload=\"\" length=0"},
-        {"0\n", "level=warning area=Command event=command_unknown payload=\"0\\n\" length=2"},
-        {"unlock", "level=warning area=Command event=command_unknown payload=unlock length=6"},
-        {"unlocks", "level=warning area=Command event=command_unknown length=7"},
+        {"", "level=warning area=Command event=command_unknown length=0"},
+        {"0\n", "level=warning area=Command event=command_unknown length=2"},
+        {"s3cr3t", "level=warning area=Command event=command_unknown length=6"},
         {"ffeeddccbbaa99887766554433221100", "level=warning area=Command event=command_unknown length=32"},
     };
     BridgeOnFakeBoard board;
@@ -886,7 +884,7 @@ void test_unknown_payload_is_a_warning_that_shows_only_short_payloads() {
         // When the payload arrives
         board.bridge.onMqttMessage(expected.payload);
 
-        // Then one line warns about it, and a longer payload is not shown
+        // Then one line warns about it and tells its length only
         TEST_ASSERT_EQUAL(1, log.entries.size());
         TEST_ASSERT_EQUAL_STRING(expected.line, log.entries[0].line.c_str());
     }
@@ -1167,7 +1165,7 @@ int main() {
     RUN_TEST(test_link_that_never_closes_is_powered_off_anyway_and_restarts_the_board_after_the_result_is_published);
     RUN_TEST(test_the_wait_for_the_link_to_close_is_bounded_and_keeps_the_watchdog_fed);
     RUN_TEST(test_own_command_reset_coming_back_is_one_debug_line);
-    RUN_TEST(test_unknown_payload_is_a_warning_that_shows_only_short_payloads);
+    RUN_TEST(test_unknown_payload_is_a_warning_that_never_shows_the_payload);
     RUN_TEST(test_received_and_merged_commands_are_logged_by_name);
     RUN_TEST(test_toggle_without_a_known_state_says_why_nothing_was_toggled);
     RUN_TEST(test_reconnect_after_a_session_is_not_a_warning);
