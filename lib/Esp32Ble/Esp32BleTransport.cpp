@@ -133,11 +133,13 @@ bool Esp32BleTransport::discoverLockChannel() {
                       recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
     stopDiscoveryTimer();
 
+    // "unavailable", not "not found": the library also returns null when the search itself
+    // failed, for example because the link broke.
     if (comm == nullptr)
         Log::warning("BLE", "discovery_failed",
-                     {{"reason", "service_not_found"}, {"nimble_error", bleClient->getLastError()}});
+                     {{"reason", "service_unavailable"}, {"nimble_error", bleClient->getLastError()}});
     else if (sendChar == nullptr || recvChar == nullptr)
-        Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_not_found"}});
+        Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_unavailable"}});
     else if (!subscribed)
         Log::warning("BLE", "discovery_failed",
                      {{"reason", "subscribe_failed"}, {"nimble_error", bleClient->getLastError()}});
