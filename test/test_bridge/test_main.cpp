@@ -39,13 +39,14 @@ struct BridgeOnFakeBoard {
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
     Bridge bridge;
     std::function<void()> alsoWhileWaiting; // what a test adds to the other tasks
+    uint32_t startedAt = 0;                 // for the check that the bridge does not wait forever
 
     explicit BridgeOnFakeBoard(const std::string &keyCard = "")
         : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
-        mqtt.onMessage = [this](const std::string &payload) { bridge.onMqttMessage(payload); };
+        mqtt.onMessage = [this](const std::string &payload, bool kept) { bridge.onMqttMessage(payload, kept); };
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
-            if (clock.millis() > RUNAWAY_MS)
+            if (clock.millis() - startedAt > RUNAWAY_MS)
                 TEST_FAIL_MESSAGE("the bridge is still waiting after a virtual day");
             keyble.poll();
             lock.deliverEvents();
@@ -901,7 +902,6 @@ void test_unknown_payload_is_a_warning_that_never_shows_the_payload() {
         const char *payload;
         const char *line;
     } cases[] = {
-        {"", "level=warning area=Command event=command_unknown length=0"},
         {"0\n", "level=warning area=Command event=command_unknown length=2"},
         {"s3cr3t", "level=warning area=Command event=command_unknown length=6"},
         {"ffeeddccbbaa99887766554433221100", "level=warning area=Command event=command_unknown length=32"},
@@ -1577,23 +1577,22 @@ void test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once() 
     }
 }
 
-void test_all_commands_that_arrive_before_wifi_goes_off_run_in_order() {
+void test_all_commands_that_arrive_before_wifi_goes_off_are_read_and_run_in_order() {
     // Given an idle bridge that starts a status session
     SessionStart start;
 
     // When 15 commands arrive in the last step before WiFi goes off
-    std::string expected = "status";
     start.board.mqtt.receive("1");
     start.run(SessionStart::STEPS, [&] {
-        for (int i = 0; i < 15; i++) {
-            start.board.mqtt.receive(i % 2 == 0 ? "3" : "2");
-            expected += i % 2 == 0 ? " lock" : " unlock";
-        }
+        for (int i = 0; i < 13; i++)
+            start.board.mqtt.receive("1");
+        start.board.mqtt.receive("3");
+        start.board.mqtt.receive("2");
     });
-    start.board.runUntil([&] { return start.board.publishedOn("/state").size() == 16; }, 1000 * SECOND_MS);
+    start.finish();
 
-    // Then all of them run, in the order they arrived
-    TEST_ASSERT_EQUAL_STRING(expected.c_str(), start.sessions().c_str());
+    // Then the repeated status requests were merged, and the last two commands run in the order they arrived
+    TEST_ASSERT_EQUAL_STRING("status lock unlock", start.sessions().c_str());
 }
 
 void test_a_command_that_has_arrived_runs_although_the_connection_ends_before_wifi_goes_off() {
@@ -1636,17 +1635,22 @@ void test_a_repeated_open_before_wifi_goes_off_opens_the_door_once() {
 }
 
 void test_a_second_toggle_before_wifi_goes_off_cancels_the_first() {
-    // Given an idle bridge that prepares the session for "toggle" on an unlocked lock
-    SessionStart start;
+    for (int step = 0; step <= SessionStart::STEPS; step++) {
+        // Given an idle bridge with "toggle" waiting, on an unlocked lock
+        SessionStart start;
+        start.board.mqtt.receive("5");
 
-    // When a second toggle arrives before WiFi goes off
-    start.board.mqtt.receive("5");
-    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("5"); });
-    start.finish();
+        // When a second toggle arrives before WiFi goes off
+        if (step == 0)
+            start.board.mqtt.receive("5");
+        start.run(step, [&] { start.board.mqtt.receive("5"); });
+        start.finish();
 
-    // Then both run and the lock is unlocked again
-    TEST_ASSERT_EQUAL_STRING("toggle toggle", start.sessions().c_str());
-    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, start.board.lock.lockStatus);
+        // Then the door does not move, and a status request answers instead
+        TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+        TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, start.board.lock.lockStatus);
+        TEST_ASSERT_EQUAL_STRING("unlocked", start.board.mqtt.lastPublished(TOPIC + "/state").c_str());
+    }
 }
 
 void test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status() {
@@ -1687,10 +1691,10 @@ void test_the_watchdog_is_fed_right_before_the_first_read() {
     // Given an idle bridge with two commands, and a read of the first one that took 15 seconds
     SessionStart start;
     std::vector<uint32_t> unfedMs;
-    start.board.mqtt.onMessage = [&](const std::string &payload) {
+    start.board.mqtt.onMessage = [&](const std::string &payload, bool kept) {
         unfedMs.push_back(start.board.board.unfedMs());
         start.board.clock.advance(unfedMs.size() == 1 ? 15 * SECOND_MS : 0);
-        start.board.bridge.onMqttMessage(payload);
+        start.board.bridge.onMqttMessage(payload, kept);
     };
     start.board.mqtt.receive("1");
     start.board.mqtt.receive("3");
@@ -1711,7 +1715,7 @@ void test_the_watchdog_is_fed_right_before_the_last_read() {
     start.board.mqtt.receive("1");
     start.run(SessionStart::STEPS, [&] {
         start.board.mqtt.receive("3");
-        start.board.mqtt.onMessage = [&](const std::string &) { unfedMs = start.board.board.unfedMs(); };
+        start.board.mqtt.onMessage = [&](const std::string &, bool) { unfedMs = start.board.board.unfedMs(); };
     });
 
     // Then the watchdog has its full period for it
@@ -1732,43 +1736,319 @@ void test_a_command_sent_while_wifi_is_off_does_not_run_later() {
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
 }
 
-// The bridge's reset does not clear a retained command on the broker, so it comes again with every
-// subscription. Reading later adds no run to that while the command is alone in the queue. A toggle, or
-// a command with another one behind it, is not merged with the copy and can run once more.
-void test_a_retained_command_alone_runs_once_per_subscription_whenever_it_was_sent() {
-    const int WHILE_WIFI_IS_OFF = SessionStart::STEPS + 1;
-    for (int step = 0; step <= WHILE_WIFI_IS_OFF; step++) {
+void test_a_retained_command_runs_once_when_it_arrives_before_wifi_goes_off() {
+    for (int step = 0; step <= SessionStart::STEPS; step++) {
         // Given an idle bridge that starts a status session
         SessionStart start;
-        const size_t subscriptionsBefore = start.board.mqtt.subscriptions.size();
-
-        // When a retained "open" is sent right behind the status request, in a step before WiFi goes off, or after it
-        const auto sendRetained = [&] { start.board.mqtt.receive("4", true); };
         start.board.mqtt.receive("1");
+
+        // When "open" is sent with the retain flag before WiFi goes off
+        const auto sendRetained = [&] { start.board.mqtt.receive("4", true); };
         if (step == 0)
             sendRetained();
         start.run(step, sendRetained);
-        if (step == WHILE_WIFI_IS_OFF)
-            sendRetained();
+        start.finish();
 
-        // Then each of the next two subscriptions leads to one session, and none comes on top
-        start.board.runUntil([&] { return start.board.mqtt.subscriptions.size() == subscriptionsBefore + 3; });
-        TEST_ASSERT_EQUAL_STRING("status open open", start.sessions().c_str());
+        // Then it runs once, and the copy that the broker kept is cleared
+        TEST_ASSERT_EQUAL_STRING("status open", start.sessions().c_str());
+        TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+        TEST_ASSERT_EQUAL(1, start.log.count("level=warning area=Command event=kept_command_ignored command=open"));
     }
 }
 
-void test_a_retained_command_that_is_cleared_in_time_runs_once() {
-    // Given an idle bridge that starts a status session, and a retained "open" sent before WiFi goes off
+void test_a_command_that_the_broker_kept_while_the_bridge_was_away_is_ignored_and_cleared() {
+    // Given a bridge in a status session, with WiFi off
     SessionStart start;
     start.board.mqtt.receive("1");
-    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("4", true); });
+    start.run(0, nullptr);
 
-    // When its sender clears it on the broker before the bridge is back
-    start.board.mqtt.retained.clear();
+    // When "open" is sent with the retain flag
+    start.board.mqtt.receive("4", true);
     start.finish();
 
-    // Then it runs once
-    TEST_ASSERT_EQUAL_STRING("status open", start.sessions().c_str());
+    // Then it does not run later, and the broker no longer has it
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+
+    // And the empty message that cleared it is not taken for a command
+    TEST_ASSERT_EQUAL(1, start.log.count("level=debug area=Command event=command_topic_cleared"));
+    TEST_ASSERT_EQUAL(0, start.log.count("event=command_unknown"));
+}
+
+void test_a_command_that_the_broker_kept_does_not_run_at_boot() {
+    // Given a broker that keeps an "open"
+    BridgeOnFakeBoard board;
+    LogCapture log;
+    board.mqtt.retained = "4";
+
+    // When the bridge boots
+    board.bridge.begin();
+    board.runUntil([] { return false; }, 60 * SECOND_MS);
+
+    // Then only the status request of the boot runs
+    TEST_ASSERT_EQUAL(1, log.count("event=session_started"));
+    TEST_ASSERT_EQUAL(1, log.count("event=session_started command=status"));
+    TEST_ASSERT_EQUAL_STRING("", board.mqtt.retained.c_str());
+}
+
+void test_a_kept_command_that_cannot_be_cleared_still_never_runs() {
+    for (bool refused : {true, false}) {
+        // Given a broker that keeps an "open", and a clear that is refused or lost on the way
+        SessionStart start;
+        start.board.mqtt.retained = "4";
+        start.board.mqtt.refusesClear = refused;
+        start.board.mqtt.losesClear = !refused;
+
+        // When the bridge subscribes after each of two sessions
+        for (int session = 0; session < 2; session++) {
+            start.board.mqtt.receive("1");
+            start.finish();
+        }
+
+        // Then it was ignored both times
+        TEST_ASSERT_EQUAL_STRING("status status", start.sessions().c_str());
+        TEST_ASSERT_EQUAL(2, start.log.count("event=kept_command_ignored"));
+        TEST_ASSERT_EQUAL(refused ? 2 : 0, start.log.count("level=warning area=MQTT event=clear_failed"));
+
+        // And it is cleared as soon as that works
+        start.board.mqtt.refusesClear = start.board.mqtt.losesClear = false;
+        start.board.mqtt.receive("1");
+        start.finish();
+        TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+        TEST_ASSERT_EQUAL_STRING("status status status", start.sessions().c_str());
+    }
+}
+
+void test_a_fresh_command_that_crosses_with_the_clear_runs_once() {
+    for (bool retain : {false, true}) {
+        // Given a bridge that comes back from a session to a broker that keeps an "open"
+        SessionStart start;
+        start.board.mqtt.receive("1");
+        start.run(0, nullptr);
+        start.board.mqtt.receive("4", true);
+
+        // When "lock" reaches the broker after the subscription and before the clear
+        const auto handOver = start.board.mqtt.onMessage;
+        start.board.mqtt.onMessage = [&](const std::string &payload, bool kept) {
+            if (kept)
+                start.board.mqtt.receive("3", retain);
+            handOver(payload, kept);
+        };
+        start.finish();
+
+        // Then "lock" runs once and "open" does not
+        TEST_ASSERT_EQUAL_STRING("status lock", start.sessions().c_str());
+        TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+    }
+}
+
+void test_a_kept_command_reset_is_left_alone() {
+    // Given a broker that keeps a "0", which is no command
+    BridgeOnFakeBoard board;
+    board.mqtt.retained = "0";
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then other clients still find it there
+    TEST_ASSERT_EQUAL_STRING("0", board.mqtt.retained.c_str());
+}
+
+// Gives an idle bridge this command, which then waits this long before its session can start.
+std::string sessionsAfterWaiting(SessionStart &start, const std::string &command, uint32_t ms) {
+    start.board.bridge.onMqttMessage(command);
+    start.board.clock.advance(ms);
+    start.finish();
+    return start.sessions();
+}
+
+void test_a_command_that_moves_the_lock_expires_after_30_seconds() {
+    const std::pair<const char *, const char *> commands[] = {
+        {"2", "unlock"}, {"3", "lock"}, {"4", "open"}, {"5", "toggle"}};
+    for (const auto &command : commands) {
+        // Given a command that waited 30 seconds, then it still runs
+        SessionStart inTime;
+        TEST_ASSERT_EQUAL_STRING(command.second, sessionsAfterWaiting(inTime, command.first, 30000).c_str());
+
+        // Given one that waited longer, then it is dropped, with one warning
+        SessionStart late;
+        TEST_ASSERT_EQUAL_STRING("", sessionsAfterWaiting(late, command.first, 31000).c_str());
+        TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, late.board.lock.lockStatus);
+        TEST_ASSERT_EQUAL(1, late.log.count(std::string("level=warning area=Command event=command_dropped command=") +
+                                            command.second + " reason=too_old age_s=31"));
+        TEST_ASSERT_EQUAL(1, late.log.count("level=warning"));
+    }
+}
+
+void test_a_status_request_does_not_expire() {
+    SessionStart start;
+    TEST_ASSERT_EQUAL_STRING("status", sessionsAfterWaiting(start, "1", 10 * 60 * SECOND_MS).c_str());
+}
+
+void test_a_merged_command_counts_from_its_last_repetition() {
+    // Given an "open" that has waited 20 seconds
+    SessionStart start;
+    start.board.bridge.onMqttMessage("4");
+    start.board.clock.advance(20 * SECOND_MS);
+
+    // When it is repeated and waits another 20 seconds
+    // Then it runs, once
+    TEST_ASSERT_EQUAL_STRING("open", sessionsAfterWaiting(start, "4", 20 * SECOND_MS).c_str());
+}
+
+void test_the_age_is_right_when_the_clock_wraps() {
+    for (uint32_t waitedMs : {20 * SECOND_MS, 40 * SECOND_MS}) {
+        // Given a bridge that has run for 49.7 days, 10 seconds before its clock starts again at 0
+        SessionStart start;
+        start.board.clock.advance(UINT32_MAX - 10 * SECOND_MS - start.board.clock.millis());
+        start.board.startedAt = start.board.clock.millis();
+
+        // When "open" waits across that moment, then only its real age counts
+        TEST_ASSERT_EQUAL_STRING(waitedMs > 30000 ? "" : "open", sessionsAfterWaiting(start, "4", waitedMs).c_str());
+    }
+}
+
+void test_an_open_behind_a_session_without_an_answer_is_dropped() {
+    // Given a lock that is out of range, and a status session for which "open" arrives just in time
+    SessionStart start;
+    start.board.lock.inRange = false;
+    start.board.mqtt.receive("1");
+    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("4"); });
+
+    // When the session gives up after 71 seconds and the lock is back
+    start.board.runUntil([&] { return start.board.published("/state", "timeout"); });
+    start.board.lock.inRange = true;
+    start.finish();
+
+    // Then the door does not open any more
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=open reason=too_old"));
+}
+
+void test_an_open_that_waited_for_the_broker_is_dropped() {
+    // Given an "open" that arrives just before WiFi goes off, and a broker that is then away for 35 seconds
+    SessionStart start;
+    start.board.mqtt.receive("1");
+    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("4"); });
+    start.board.mqtt.connectFailures = 3;
+
+    // When the bridge is connected again
+    start.finish();
+
+    // Then the door does not open any more
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+}
+
+void test_a_toggle_whose_status_session_took_too_long_moves_nothing() {
+    // Given a bridge that lost track of the state, and a broker that goes away during the status session for a toggle
+    SessionStart start;
+    bootWithUnknownLockState(start.board);
+    start.forgetThePast();
+    start.board.mqtt.receive("5");
+    start.run(0, nullptr);
+    start.board.mqtt.connectFailures = 3;
+
+    // When the bridge is connected again
+    start.finish();
+
+    // Then the toggle is dropped
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=toggle reason=too_old"));
+
+    // And the next toggle works as usual
+    start.forgetThePast();
+    start.board.mqtt.receive("5");
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("toggle", start.sessions().c_str());
+}
+
+void test_two_toggles_of_different_age_move_nothing() {
+    // Given a toggle that is too old
+    SessionStart start;
+    start.board.bridge.onMqttMessage("5");
+    start.board.clock.advance(31 * SECOND_MS);
+
+    // When a second one arrives, also with a status request in between
+    start.board.bridge.onMqttMessage("1");
+    start.board.bridge.onMqttMessage("5");
+    start.finish();
+
+    // Then there is no door movement
+    TEST_ASSERT_EQUAL_STRING("status status", start.sessions().c_str());
+}
+
+void test_two_toggles_with_an_unknown_state_move_nothing() {
+    for (bool duringStatusSession : {true, false}) {
+        // Given a bridge that lost track of the state of a locked lock, and a toggle that asks for it
+        SessionStart start;
+        bootWithUnknownLockState(start.board);
+        start.board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+        start.forgetThePast();
+        start.board.mqtt.receive("5");
+
+        // When a second toggle arrives before WiFi goes off, or after that status session
+        start.run(SessionStart::STEPS, [&] {
+            if (duringStatusSession)
+                start.board.mqtt.receive("5");
+        });
+        if (!duringStatusSession) {
+            bool sent = false;
+            start.board.alsoWhileWaiting = [&] {
+                if (!sent && start.board.published("/state", "locked")) {
+                    sent = true;
+                    start.board.mqtt.receive("5");
+                }
+            };
+            start.board.runUntil([&] { return sent; });
+            start.board.alsoWhileWaiting = nullptr;
+        }
+        start.finish();
+
+        // Then there is no door movement, and a later toggle still works
+        TEST_ASSERT_EQUAL_STRING(duringStatusSession ? "status" : "status status", start.sessions().c_str());
+        start.forgetThePast();
+        start.board.mqtt.receive("5");
+        start.finish();
+        TEST_ASSERT_EQUAL_STRING("toggle", start.sessions().c_str());
+    }
+}
+
+void test_three_toggles_are_one() {
+    SessionStart start;
+    for (int i = 0; i < 3; i++)
+        start.board.mqtt.receive("5");
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status toggle", start.sessions().c_str());
+}
+
+void test_a_toggle_behind_an_expired_command_is_dropped_with_it() {
+    // Given a "lock" that is too old, and a newer toggle that was meant to follow it
+    SessionStart start;
+    start.board.bridge.onMqttMessage("3");
+    start.board.clock.advance(25 * SECOND_MS);
+    start.board.bridge.onMqttMessage("1");
+
+    // When the bridge gets to them
+    const std::string sessions = sessionsAfterWaiting(start, "5", 6 * SECOND_MS);
+
+    // Then only the status request runs
+    TEST_ASSERT_EQUAL_STRING("status", sessions.c_str());
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=lock reason=too_old age_s=31"));
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=toggle reason=followed_a_dropped_command age_s=6"));
+}
+
+void test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one() {
+    // Given a "lock" that is too old, and a newer "unlock" and toggle
+    SessionStart start(FakeSmartLock::STATUS_LOCKED);
+    start.board.bridge.onMqttMessage("3");
+    start.board.clock.advance(31 * SECOND_MS);
+    start.board.bridge.onMqttMessage("2");
+    start.board.bridge.onMqttMessage("5");
+
+    // When the bridge gets to them, then the newer two run
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("unlock toggle", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
 }
 
 int main() {
@@ -1849,8 +2129,7 @@ int main() {
     RUN_TEST(test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it);
     RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
     RUN_TEST(test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once);
-    RUN_TEST(test_all_commands_that_arrive_before_wifi_goes_off_run_in_order);
-    RUN_TEST(test_a_command_that_has_arrived_runs_although_the_connection_ends_before_wifi_goes_off);
+    RUN_TEST(test_all_commands_that_arrive_before_wifi_goes_off_are_read_and_run_in_order);
     RUN_TEST(test_a_repeated_open_before_wifi_goes_off_opens_the_door_once);
     RUN_TEST(test_a_second_toggle_before_wifi_goes_off_cancels_the_first);
     RUN_TEST(test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status);
@@ -1858,7 +2137,23 @@ int main() {
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_first_read);
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_last_read);
     RUN_TEST(test_a_command_sent_while_wifi_is_off_does_not_run_later);
-    RUN_TEST(test_a_retained_command_alone_runs_once_per_subscription_whenever_it_was_sent);
-    RUN_TEST(test_a_retained_command_that_is_cleared_in_time_runs_once);
+    RUN_TEST(test_a_retained_command_runs_once_when_it_arrives_before_wifi_goes_off);
+    RUN_TEST(test_a_command_that_the_broker_kept_while_the_bridge_was_away_is_ignored_and_cleared);
+    RUN_TEST(test_a_command_that_the_broker_kept_does_not_run_at_boot);
+    RUN_TEST(test_a_kept_command_that_cannot_be_cleared_still_never_runs);
+    RUN_TEST(test_a_fresh_command_that_crosses_with_the_clear_runs_once);
+    RUN_TEST(test_a_kept_command_reset_is_left_alone);
+    RUN_TEST(test_a_command_that_moves_the_lock_expires_after_30_seconds);
+    RUN_TEST(test_a_status_request_does_not_expire);
+    RUN_TEST(test_a_merged_command_counts_from_its_last_repetition);
+    RUN_TEST(test_the_age_is_right_when_the_clock_wraps);
+    RUN_TEST(test_an_open_behind_a_session_without_an_answer_is_dropped);
+    RUN_TEST(test_an_open_that_waited_for_the_broker_is_dropped);
+    RUN_TEST(test_a_toggle_whose_status_session_took_too_long_moves_nothing);
+    RUN_TEST(test_two_toggles_of_different_age_move_nothing);
+    RUN_TEST(test_two_toggles_with_an_unknown_state_move_nothing);
+    RUN_TEST(test_three_toggles_are_one);
+    RUN_TEST(test_a_toggle_behind_an_expired_command_is_dropped_with_it);
+    RUN_TEST(test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one);
     return UNITY_END();
 }

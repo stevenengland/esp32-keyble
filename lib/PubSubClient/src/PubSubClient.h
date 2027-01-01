@@ -177,6 +177,9 @@ public:
    boolean loop();
    boolean connected();
    int state();
+   // esp32-keyble addition, not in the original library: the RETAIN flag of the message that is
+   // being handed to the callback. Only valid in the callback, before it publishes anything.
+   boolean retained() { return this->buffer[0] & 0x01; }
 
 };
 
