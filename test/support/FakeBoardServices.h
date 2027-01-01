@@ -2,6 +2,7 @@
 #define TEST_SUPPORT_FAKE_BOARD_SERVICES_H
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <utility>
@@ -75,6 +76,8 @@ public:
     int dropWifiAfterAttempts = -1; // WiFi goes away once this many attempts were made; -1 = never
     bool refusesPublish = false;
     bool refusesSubscribe = false;
+    std::deque<std::string> incoming; // messages on the command topic that were not read yet
+    std::function<void(const std::string &)> onMessage;
 
     // The broker connection is lost while WiFi stays up.
     void dropSession() { session = false; }
@@ -112,7 +115,13 @@ public:
         return true;
     }
 
-    void loop() override {}
+    void loop() override {
+        if (incoming.empty() || !connected())
+            return;
+        const std::string message = incoming.front();
+        incoming.pop_front();
+        onMessage(message);
+    }
 
     std::string lastPublished(const std::string &topic) const {
         for (auto it = published.rbegin(); it != published.rend(); ++it)

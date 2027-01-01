@@ -35,6 +35,8 @@ const uint32_t MQTT_WAIT_SLICE_MS = 5000; // feeds the watchdog and checks WiFi 
 const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 
 const uint32_t LOG_DELIVERY_INTERVAL_MS = 1000; // while idle
+const uint32_t LOG_ADDRESS_WAIT_MS = 2000;      // at boot, for the log server's address
+const uint32_t LOG_ADDRESS_CHECK_INTERVAL_MS = 100;
 
 // A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
@@ -108,6 +110,20 @@ bool Bridge::waitForBleLinkToClose() {
         if (waited >= BLE_LINK_CLOSE_TIMEOUT_MS)
             return false;
         pause(BLE_LINK_CHECK_INTERVAL_MS);
+    }
+    return true;
+}
+
+// The boot lines should go out before the first lock session, so the log server's address is
+// worth a short wait. A command from the owner ends it. False when the address is still not known.
+bool Bridge::waitForLogServerAddress() {
+    const uint32_t startedAt = clock.millis();
+    while (logDelivery.waitsForAddress()) {
+        if (!pendingCommands.empty() || clock.millis() - startedAt >= LOG_ADDRESS_WAIT_MS)
+            return false;
+        mqtt.loop(); // brings in a command from the owner
+        if (pendingCommands.empty())
+            pause(LOG_ADDRESS_CHECK_INTERVAL_MS);
     }
     return true;
 }
@@ -299,6 +315,7 @@ void Bridge::setupWifi() {
     }
     Log::info("WiFi", "joined",
               {{"ssid", wifi.ssid()}, {"ip", wifi.localIp()}, {"rssi", wifi.rssi()}, {"quality_pct", wifiSignalQuality()}});
+    logDelivery.networkJoined();
 }
 
 // ---[Setup]-------------------------------------------------------------------
@@ -311,7 +328,8 @@ void Bridge::begin() {
     } while (!setupMqtt());
 
     greenLedOn(500);
-    deliverLogIfNoCommandWaits();
+    if (waitForLogServerAddress())
+        deliverLogIfNoCommandWaits();
 
     // get lockstatus on boot
     enqueueCommand(COMMAND_STATUS);

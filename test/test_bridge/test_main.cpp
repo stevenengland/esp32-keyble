@@ -38,15 +38,19 @@ struct BridgeOnFakeBoard {
     FakeLogDelivery logDelivery{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
     Bridge bridge;
+    std::function<void()> alsoWhileWaiting; // what a test adds to the other tasks
 
     explicit BridgeOnFakeBoard(const std::string &keyCard = "")
         : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
+        mqtt.onMessage = [this](const std::string &payload) { bridge.onMqttMessage(payload); };
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
             if (clock.millis() > RUNAWAY_MS)
                 TEST_FAIL_MESSAGE("the bridge is still waiting after a virtual day");
             keyble.poll();
             lock.deliverEvents();
+            if (alsoWhileWaiting)
+                alsoWhileWaiting();
         };
     }
 
@@ -73,6 +77,14 @@ struct BridgeOnFakeBoard {
         return mqtt.lastPublished(TOPIC + suffix) == message;
     }
 };
+
+// How long the bridge takes to boot when nothing is looked up.
+uint32_t bootMsWithoutLookup() {
+    BridgeOnFakeBoard board;
+    const uint32_t start = board.clock.millis();
+    board.bridge.begin();
+    return board.clock.millis() - start;
+}
 } // namespace
 
 void setUp() {
@@ -1249,6 +1261,100 @@ void test_the_watchdog_is_fed_right_before_and_after_a_delivery() {
     TEST_ASSERT_EQUAL(0, board.board.unfedMs());
 }
 
+void test_the_server_can_be_looked_up_as_soon_as_wifi_has_joined() {
+    // Given a bridge that has not booted yet
+    BridgeOnFakeBoard board;
+    int joins = 0;
+    board.logDelivery.onNetworkJoined = [&] {
+        joins++;
+        TEST_ASSERT_TRUE(board.wifi.isConnected());
+        TEST_ASSERT_FALSE(board.mqtt.connected());
+    };
+
+    // When it boots, and when it is back from its first lock session
+    board.bridge.begin();
+    TEST_ASSERT_EQUAL(1, joins);
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then it told the log delivery each time, before MQTT was connected
+    TEST_ASSERT_EQUAL(2, joins);
+}
+
+void test_the_boot_waits_for_the_address_and_then_delivers() {
+    // Given a lookup that is answered one second after the point where the boot would go on
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = board.clock.millis() + bootMs + SECOND_MS;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the lines are delivered once the address is known, with little delay and before the lock session
+    TEST_ASSERT_EQUAL(1, board.logDelivery.attemptTimes.size());
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(board.logDelivery.addressKnownAt, board.logDelivery.attemptTimes[0]);
+    TEST_ASSERT_LESS_THAN_UINT32(board.logDelivery.addressKnownAt + 200, board.logDelivery.attemptTimes[0]);
+    TEST_ASSERT_FALSE(board.radio.on);
+}
+
+void test_the_boot_waits_at_most_2_seconds_for_the_address() {
+    // Given a lookup that is never answered
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    board.board.armWatchdog();
+    const uint32_t start = board.clock.millis();
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it waited 2 seconds with the watchdog fed, delivered nothing, and starts the lock session
+    TEST_ASSERT_EQUAL(bootMs + 2000, board.clock.millis() - start);
+    TEST_ASSERT_LESS_THAN_UINT32(SECOND_MS, board.board.longestUnfedMs());
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+    board.bridge.loop();
+    TEST_ASSERT_TRUE(board.radio.on);
+}
+
+void test_the_boot_does_not_wait_when_a_command_is_already_there() {
+    // Given a lookup that is never answered, and a lock command that arrived while the bridge connected
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    board.mqtt.incoming.push_back("3");
+    const uint32_t start = board.clock.millis();
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then there is no wait and no delivery
+    TEST_ASSERT_EQUAL(bootMs, board.clock.millis() - start);
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+
+    // And the command runs first
+    board.runUntil([&] { return !board.publishedOn("/state").empty(); });
+    TEST_ASSERT_EQUAL_STRING("locked", board.publishedOn("/state").at(0).c_str());
+}
+
+void test_a_command_that_arrives_during_the_wait_ends_it() {
+    // Given a lookup that is never answered, and a command that arrives half a second into the wait
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    const uint32_t start = board.clock.millis();
+    board.alsoWhileWaiting = [&] {
+        if (board.mqtt.incoming.empty() && board.clock.millis() - start >= bootMs + 500)
+            board.mqtt.incoming.push_back("1");
+    };
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the wait ended with it
+    TEST_ASSERT_LESS_THAN_UINT32(bootMs + 700, board.clock.millis() - start);
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -1313,5 +1419,10 @@ int main() {
     RUN_TEST(test_lines_are_delivered_while_the_broker_is_unreachable);
     RUN_TEST(test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits);
     RUN_TEST(test_the_watchdog_is_fed_right_before_and_after_a_delivery);
+    RUN_TEST(test_the_server_can_be_looked_up_as_soon_as_wifi_has_joined);
+    RUN_TEST(test_the_boot_waits_for_the_address_and_then_delivers);
+    RUN_TEST(test_the_boot_waits_at_most_2_seconds_for_the_address);
+    RUN_TEST(test_the_boot_does_not_wait_when_a_command_is_already_there);
+    RUN_TEST(test_a_command_that_arrives_during_the_wait_ends_it);
     return UNITY_END();
 }
