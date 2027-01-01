@@ -375,7 +375,7 @@ The other runs were repeated with the final code:
 
 ## Restarts with the finished client
 
-The finished client, at commit `3a98dc6`, was checked on the board with the lock
+The finished client of pull request #38 was checked on the board with the lock
 in range: it keeps unsent lines over a software restart, a crash and a watchdog
 reset.
 
