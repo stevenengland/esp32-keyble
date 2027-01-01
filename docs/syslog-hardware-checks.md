@@ -1,7 +1,8 @@
 # Syslog hardware checks
 
-Measurements the syslog work depends on, taken on the board before that code is
-written. The pass rules were fixed before measuring.
+Measurements the syslog work depends on, taken on the board before that code was
+written, and checks of the finished client. The pass rules of the measurements
+were fixed before measuring.
 
 ## Setup
 

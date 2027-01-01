@@ -37,7 +37,9 @@ scripts/test.ps1 run -e esp32dev  # firmware build
 ```
 
 `scripts/test.sh` does the same from a POSIX shell. CI runs both on every pull
-request.
+request. It also builds `esp32dev_syslog`, the firmware with a syslog server
+set. That environment is only built, never flashed: its address is reserved for
+documentation.
 
 To check the lock connection on the bench without MQTT, open the serial monitor
 (115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
