@@ -16,6 +16,9 @@ void onScanEnded(NimBLEScanResults results) {
 // through), so both are the same: scan continuously.
 const uint16_t SCAN_INTERVAL_MS = 160;
 const uint16_t SCAN_WINDOW_MS = 160;
+
+// The descriptor that switches a characteristic's notifications on.
+const uint16_t NOTIFY_SWITCH_UUID = 0x2902;
 } // namespace
 
 Esp32BleTransport::Esp32BleTransport() {
@@ -129,8 +132,12 @@ bool Esp32BleTransport::discoverLockChannel() {
         sendChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
         recvChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_READ));  // read buffer characteristic
     }
-    bool subscribed = sendChar != nullptr && recvChar != nullptr &&
-                      recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
+    // subscribe() also reports success when its own search for the switch fails, for example
+    // because the link broke. So the switch is looked up first, while the timer still runs;
+    // subscribe() reuses what was found.
+    const bool switchFound = sendChar != nullptr && recvChar != nullptr &&
+                             recvChar->getDescriptor(NimBLEUUID(NOTIFY_SWITCH_UUID)) != nullptr;
+    const bool subscribed = switchFound && recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
     stopDiscoveryTimer();
 
     // "unavailable", not "not found": the library also returns null when the search itself
@@ -140,6 +147,8 @@ bool Esp32BleTransport::discoverLockChannel() {
                      {{"reason", "service_unavailable"}, {"nimble_error", bleClient->getLastError()}});
     else if (sendChar == nullptr || recvChar == nullptr)
         Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_unavailable"}});
+    else if (!switchFound)
+        Log::warning("BLE", "discovery_failed", {{"reason", "notifications_unavailable"}});
     else if (!subscribed)
         Log::warning("BLE", "discovery_failed",
                      {{"reason", "subscribe_failed"}, {"nimble_error", bleClient->getLastError()}});
