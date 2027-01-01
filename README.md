@@ -106,8 +106,9 @@ started, shows the true spacing. `seq`, the number of the line, is the order.
   `error` only the gap shows.
 - A restart loses what was not sent yet, and `seq` and `uptime` start again.
 - A line can arrive twice with the same `seq` and `uptime`, when the receiver did
-  not confirm it the first time. After three tries without confirmation the lines
-  count as dropped, although the receiver may have them.
+  not confirm it the first time; one lost packet can be enough for that. After
+  three tries without confirmation the lines count as dropped, although the
+  receiver may have them.
 - `event=delivery_failed` says that the server became unreachable, and
   `event=delivery_restored` that it is reachable again. Only these changes are
   logged. The bridge tries again after 5 seconds, then less often, about once a

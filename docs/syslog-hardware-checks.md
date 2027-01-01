@@ -307,6 +307,16 @@ same order as on serial, with no number missing. The credential search found
 nothing (840 lines checked). The 14 lines of the one unconfirmed delivery were
 sent twice, so a receiver can hold them twice, with the same `seq` and `uptime`.
 
+What the receiver stored was compared afterwards: all 163 lines, 135 at info and
+28 at warning, none missing, only `seq` 76 to 89 twice, and severity and
+structure right on all 177 stored lines, with no credential in them.
+
+It stored 10 of those 14 lines at once and the other 4 about 3 seconds later. The
+likely cause is one lost packet: lwIP in this core first sends again after 3000 ms
+(`CONFIG_LWIP_TCP_RTO_TIME` in the core's `sdkconfig.h`, compiled into the
+library), longer than the 2000 ms of an attempt. The code stays as it is: the
+result is a repeated batch, not a loss.
+
 ### What the board showed and the native tests could not
 
 - No close was believed at first. When `recv()` returns 0, lwIP keeps `ENOTCONN`
