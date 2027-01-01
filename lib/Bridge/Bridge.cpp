@@ -397,8 +397,11 @@ void Bridge::loop() {
         }
     }
     // One command per BLE session, and only once the previous result is published.
-    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated)
+    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated) {
+        board.feedWatchdog(); // a packet that stalls can hold up each read for 15 s
+        readArrivedCommands(); // safe even if the connection ends before the last read
         startNextCommand();
+    }
 
     if (waitForAnswer)
         finishCommandWhenAnswered();

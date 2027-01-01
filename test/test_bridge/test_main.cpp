@@ -1596,13 +1596,37 @@ void test_all_commands_that_arrive_before_wifi_goes_off_run_in_order() {
     TEST_ASSERT_EQUAL_STRING(expected.c_str(), start.sessions().c_str());
 }
 
+void test_a_command_that_has_arrived_runs_although_the_connection_ends_before_wifi_goes_off() {
+    for (bool wifiDrops : {false, true}) {
+        // Given an idle bridge for which a status request and "lock" have arrived
+        SessionStart start;
+        start.board.mqtt.receive("1");
+        start.board.mqtt.receive("3");
+
+        // When the broker connection or WiFi is lost while the bridge prepares the status session
+        start.run(2, [&] {
+            if (wifiDrops)
+                start.board.wifi.dropConnection();
+            else
+                start.board.mqtt.dropSession();
+        });
+        start.finish();
+
+        // Then "lock" still runs
+        TEST_ASSERT_EQUAL_STRING("status lock", start.sessions().c_str());
+        TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
+    }
+}
+
 void test_a_repeated_open_before_wifi_goes_off_opens_the_door_once() {
-    for (int step = 1; step <= SessionStart::STEPS; step++) {
+    for (int step = 0; step <= SessionStart::STEPS; step++) {
         // Given an idle bridge that prepares the session for "open"
         SessionStart start;
 
-        // When the same command arrives again before the session has begun
+        // When the same command arrives again, right behind the first or in a step before WiFi goes off
         start.board.mqtt.receive("4");
+        if (step == 0)
+            start.board.mqtt.receive("4");
         start.run(step, [&] { start.board.mqtt.receive("4"); });
         start.finish();
 
@@ -1659,6 +1683,25 @@ void test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing(
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
 }
 
+void test_the_watchdog_is_fed_right_before_the_first_read() {
+    // Given an idle bridge with two commands, and a read of the first one that took 15 seconds
+    SessionStart start;
+    std::vector<uint32_t> unfedMs;
+    start.board.mqtt.onMessage = [&](const std::string &payload) {
+        unfedMs.push_back(start.board.board.unfedMs());
+        start.board.clock.advance(unfedMs.size() == 1 ? 15 * SECOND_MS : 0);
+        start.board.bridge.onMqttMessage(payload);
+    };
+    start.board.mqtt.receive("1");
+    start.board.mqtt.receive("3");
+
+    // When the second one is read before the session is prepared
+    start.run(0, nullptr);
+
+    // Then the watchdog has its full period for it
+    TEST_ASSERT_EQUAL_UINT32(0, unfedMs.at(1));
+}
+
 void test_the_watchdog_is_fed_right_before_the_last_read() {
     // Given an idle bridge. A packet that stalls can hold up a read for 15 seconds.
     SessionStart start;
@@ -1690,8 +1733,9 @@ void test_a_command_sent_while_wifi_is_off_does_not_run_later() {
 }
 
 // The bridge's reset does not clear a retained command on the broker, so it comes again with every
-// subscription. Reading later must not add a run to that.
-void test_a_retained_command_runs_once_per_subscription_whenever_it_was_sent() {
+// subscription. Reading later adds no run to that while the command is alone in the queue. A toggle, or
+// a command with another one behind it, is not merged with the copy and can run once more.
+void test_a_retained_command_alone_runs_once_per_subscription_whenever_it_was_sent() {
     const int WHILE_WIFI_IS_OFF = SessionStart::STEPS + 1;
     for (int step = 0; step <= WHILE_WIFI_IS_OFF; step++) {
         // Given an idle bridge that starts a status session
@@ -1806,13 +1850,15 @@ int main() {
     RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
     RUN_TEST(test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once);
     RUN_TEST(test_all_commands_that_arrive_before_wifi_goes_off_run_in_order);
+    RUN_TEST(test_a_command_that_has_arrived_runs_although_the_connection_ends_before_wifi_goes_off);
     RUN_TEST(test_a_repeated_open_before_wifi_goes_off_opens_the_door_once);
     RUN_TEST(test_a_second_toggle_before_wifi_goes_off_cancels_the_first);
     RUN_TEST(test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status);
     RUN_TEST(test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing);
+    RUN_TEST(test_the_watchdog_is_fed_right_before_the_first_read);
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_last_read);
     RUN_TEST(test_a_command_sent_while_wifi_is_off_does_not_run_later);
-    RUN_TEST(test_a_retained_command_runs_once_per_subscription_whenever_it_was_sent);
+    RUN_TEST(test_a_retained_command_alone_runs_once_per_subscription_whenever_it_was_sent);
     RUN_TEST(test_a_retained_command_that_is_cleared_in_time_runs_once);
     return UNITY_END();
 }
