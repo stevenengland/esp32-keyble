@@ -17,7 +17,9 @@ public:
     virtual std::string localIp() = 0;
 };
 
-// What the TLS library kept of the last connect(). Code 0: nothing.
+// What the TLS library kept. Code 0: nothing. It belongs to the last connect() only when state() is
+// then -2 (network or TLS failure) and the code is negative and not -1; otherwise it can be left from
+// an earlier connection or mean nothing, and must not be logged.
 struct TlsError {
     int code;
     std::string text;
