@@ -158,7 +158,10 @@ ran three times with a name not looked up before.
 | Server that does not answer | failure | 20.4, 20.9, 20.9 s | 1.6 ms |
 
 The call always returned `ERR_INPROGRESS`, and handing it over took under 0.1 ms.
-The probe checked only that an address came back, not its value.
+The probe checked only that an address came back, not its value. It handed the
+lookup over with a call that waits while the queue of the network task is full;
+that case did not occur and was not measured. The client and the code below use
+the call that fails instead of waiting.
 
 For the silent server, all three server entries were set on the board to the
 board's own address, so that no answer can arrive. Runs in which the chosen
@@ -186,7 +189,9 @@ static void startLookup(void *arg)
 // setting the done flag: after ERR_INPROGRESS the answer arrives only here,
 // l->address is not filled, and the pointer must not be kept.
 
-tcpip_callback_with_block(startLookup, &lookup, 1); // from the loop, then poll
+// From the loop, then poll. 0: do not wait when the queue of the network task is full.
+if (tcpip_callback_with_block(startLookup, &lookup, 0) != ERR_OK)
+  finish(&lookup, false); // not handed over, no callback will come
 ```
 
 ## Restart memory

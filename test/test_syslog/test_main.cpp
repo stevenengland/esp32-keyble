@@ -842,6 +842,27 @@ void test_an_unknown_name_is_a_failed_attempt() {
     TEST_ASSERT_EQUAL(2, net.lookup.started.size());
 }
 
+void test_a_lookup_that_cannot_be_started_is_a_failed_attempt() {
+    // Given a network that does not take the lookup
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.lookup.refusesStart = true;
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+
+    // When a delivery is due
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+    net.syslog.deliver();
+
+    // Then that is a failure, and after 5 seconds the lookup is started again and its answer used
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_failed"));
+    net.lookup.refusesStart = false;
+    net.deliverAfter(5 * SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+    net.lookup.answerWith(FOUND_ADDRESS);
+    net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), " n=1 "));
+}
+
 void test_time_without_wifi_does_not_count_against_a_lookup() {
     // Given a lookup without an answer when a lock session switches WiFi off for 30 seconds
     SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
@@ -1287,6 +1308,7 @@ int main() {
     RUN_TEST(test_no_answer_after_5_seconds_is_a_failed_attempt_and_a_late_answer_is_used);
     RUN_TEST(test_only_one_lookup_runs_at_a_time);
     RUN_TEST(test_an_unknown_name_is_a_failed_attempt);
+    RUN_TEST(test_a_lookup_that_cannot_be_started_is_a_failed_attempt);
     RUN_TEST(test_time_without_wifi_does_not_count_against_a_lookup);
     RUN_TEST(test_a_lookup_that_failed_without_wifi_starts_again_with_the_join);
     RUN_TEST(test_a_delivery_starts_the_lookup_when_the_join_was_not_noticed);

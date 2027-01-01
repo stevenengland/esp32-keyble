@@ -98,12 +98,13 @@ class FakeHostLookup : public HostLookup {
 public:
     std::vector<std::string> started; // every name that was asked for, oldest first
     int startedWhileRunning = 0;
+    bool refusesStart = false; // the network task has no room: the lookup fails at once
 
     void start(const std::string &name) override {
         if (!started.empty() && result == Result::Pending)
             startedWhileRunning++;
         started.push_back(name);
-        result = Result::Pending;
+        result = refusesStart ? Result::Failed : Result::Pending;
     }
 
     Result poll(IpAddress &answer) override {

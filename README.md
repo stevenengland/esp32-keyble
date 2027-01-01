@@ -130,7 +130,7 @@ started, shows the true spacing. A line from before a restart carries the
 
 | `reason` of `delivery_failed` | Meaning |
 |---|---|
-| `lookup_failed` | The lookup gave no address: the name is unknown, or no name server is set or answers. |
+| `lookup_failed` | The lookup gave no address: the name is unknown, no name server is set or answers, or the network stack was too busy to take it. |
 | `lookup_timeout` | The name server did not answer within 5 seconds. |
 | `connect_failed` | No TCP connection to the server and port. |
 | `write_failed` | The connection broke before everything was sent. |
