@@ -357,7 +357,8 @@ void Bridge::loop() {
     // Wifi reconnect
     if (wifiActive) {
         if (!wifi.isConnected()) {
-            if (reconnectAfterSession)
+            // A waiting result means that the reconnect is expected.
+            if (statusUpdated)
                 Log::debug("WiFi", "rejoining");
             else
                 Log::warning("WiFi", "connection_lost");
@@ -368,12 +369,12 @@ void Bridge::loop() {
             if (!mqtt.connected()) {
                 redLedOn(0);
                 if (wifi.isConnected()) {
-                    if (reconnectAfterSession)
+                    // A waiting result means that the reconnect is expected.
+                    if (statusUpdated)
                         Log::debug("MQTT", "reconnecting");
                     else
                         Log::warning("MQTT", "connection_lost");
                     if (setupMqtt()) {
-                        reconnectAfterSession = false;
                         greenLedOn(500);
                         if (statusUpdated) {
                             publishState();
@@ -523,7 +524,6 @@ void Bridge::finishCommandWhenAnswered() {
             }
 
             setWifi(true);
-            reconnectAfterSession = true;
 
             greenLedOn(100);
             statusUpdated = true;
