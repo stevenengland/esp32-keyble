@@ -21,7 +21,7 @@ written. The pass rules were fixed before measuring.
 
 | Check | Verdict | Consequence |
 |---|---|---|
-| Free heap with MQTT over TLS and a second connection | Provisional, not passed | 8 KB buffer and 4 KB batches until the delivery slice confirms or reduces them |
+| Free heap with MQTT over TLS and a second connection | Pass | 8 KB buffer and 4 KB batches |
 | Duration of one delivery, and the receiver's close | Pass | Time split below |
 | Name lookup | Pass | Host names can be supported |
 | Memory contents after restart, crash and watchdog reset | Pass | Unsent lines can survive these resets |
@@ -34,18 +34,32 @@ connection opens, the largest free block with both open is at least 8192 bytes,
 and the lowest free heap over the sessions is at least 20480 bytes. Otherwise
 1 KB batches and a 4 KB buffer.
 
-**Result: provisional, not passed.** Two conditions held in every sample: the
-second connection opened, and the largest free block with both open was 80320
-bytes (at least 8192). The third is open: the lowest free heap over a full status
-session needs the lock connected. No lock was within reach while these samples
-were taken, so no session got as far as connecting. The lowest value seen without
-a lock connection was 108400 bytes.
+**Result: pass.** The second connection opened every time, the largest free
+block with both open was 80320 bytes, and the lowest free heap over full status
+sessions with the lock connected was 100632 bytes. The buffer stays at 8 KB and
+the batches at 4 KB.
 
-**Provisional sizes: an 8 KB buffer and 4 KB batches.** The delivery slice
-measures the lowest free heap over at least ten full status sessions in a row,
-with a delivery after each. It keeps these sizes only if that value is at least
-20480 bytes, and otherwise reduces them to the fallback: a 4 KB buffer and 1 KB
-batches.
+### With the finished client
+
+Boot and eleven status requests, 12 sessions in a row, each followed by a
+delivery, with MQTT over TLS and a receiver on another machine. The earlier
+figures were taken before the client was written, and without a lock connection.
+All values are bytes.
+
+| Value | Earlier | Finished client |
+|---|---|---|
+| Lowest free heap since boot | 108400 | 100632 |
+| Largest free block during a delivery, lowest | 80320 | 80320 |
+| Free heap during a delivery, lowest | 126496 | 125772 |
+
+The lowest free heap since boot after each session was 110300, 106004, 103828,
+102020, 102020, 101724, 101724, 101724, 100632, 100632, 100632 and 100632. It
+fell mostly in the first four sessions, had two more small steps, and did not
+fall from the ninth session to the twelfth. Twelve sessions do not rule out
+further small steps. The measured firmware also carried the search for
+credentials, which uses some memory itself.
+
+### Samples taken before the client was written
 
 The planned 8 KB buffer was already reserved. A sample was taken each time MQTT
 over TLS had connected: alone, then with a 4 KB batch allocated and written over
@@ -95,6 +109,13 @@ close share whatever remains.
 
 These times are for a receiver on the same network. A receiver behind a router
 was not measured.
+
+With the finished client and a receiver on another machine, 13 of 14 deliveries
+were confirmed by the receiver's close. For those, in milliseconds as minimum /
+median / maximum: connect 11 / 12 / 13, write 2 / 2 / 3, wait for the close
+58 / 62 / 83 (with the 50 ms wait for a late reset), total 76 / 81 / 101. One
+delivery was not confirmed within 2000 ms. Its batch was sent again after the
+next session and confirmed then.
 
 ### Calls that work
 
@@ -246,6 +267,8 @@ The finished client was checked on the board with the lock in range.
 - With a receiver on the board itself, at `localhost`, which takes one connection
   at a time and misbehaves on some of them.
 - With a documentation address that does not answer.
+- With a receiver on another machine. Every batch was searched for the
+  credentials before it was sent, and nothing would have been sent after a find.
 
 ### Credentials and raw lock data
 
@@ -276,6 +299,13 @@ address was looked up correctly, and a name under `.invalid` failed.
 - A task with a 2 KB stack logged the longest line without a crash, with 1076
   bytes of stack to spare (1008 in the lowest run).
 
+### Receiver on another machine
+
+All 163 lines at info and above arrived and were confirmed, the same text in the
+same order as on serial, with no number missing. The credential search found
+nothing (840 lines checked). The 14 lines of the one unconfirmed delivery were
+sent twice, so a receiver can hold them twice, with the same `seq` and `uptime`.
+
 ### What the board showed and the native tests could not
 
 - No close was believed at first. When `recv()` returns 0, lwIP keeps `ENOTCONN`
@@ -289,9 +319,6 @@ address was looked up correctly, and a name under `.invalid` failed.
 
 ## Not measured
 
-- **Lowest free heap over a full status session**, with the lock connected. The
-  delivery slice measures it; the buffer and batch sizes are provisional until
-  then.
 - A real power cut.
 - A crash or a watchdog reset while WiFi is on.
 - Delivery to a receiver behind a router, or to one that reads slowly.
