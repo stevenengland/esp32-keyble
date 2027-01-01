@@ -149,9 +149,8 @@ bool Esp32BleTransport::discoverLockChannel() {
         Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_unavailable"}});
     else if (!switchFound)
         Log::warning("BLE", "discovery_failed", {{"reason", "notifications_unavailable"}});
-    else if (!subscribed)
-        Log::warning("BLE", "discovery_failed",
-                     {{"reason", "subscribe_failed"}, {"nimble_error", bleClient->getLastError()}});
+    else if (!subscribed) // no nimble_error: the library does not set it for a failed write
+        Log::warning("BLE", "discovery_failed", {{"reason", "subscribe_failed"}});
     return subscribed;
 }
 
