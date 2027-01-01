@@ -1756,6 +1756,29 @@ void test_a_retained_command_runs_once_when_it_arrives_before_wifi_goes_off() {
     }
 }
 
+void test_the_kept_copy_of_a_command_that_ran_does_not_move_the_door_again() {
+    const struct {
+        std::vector<std::string> sent; // the first one with the retain flag
+        const char *sessions;
+    } cases[] = {{{"4", "3"}, "status open lock"}, {{"5"}, "status toggle"}};
+    for (const auto &expected : cases) {
+        // Given a retained command that is not merged with its kept copy: a toggle, or one with another behind it
+        SessionStart start;
+        start.board.mqtt.receive("1");
+
+        // When it arrives before WiFi goes off
+        start.run(1, [&] {
+            for (size_t i = 0; i < expected.sent.size(); i++)
+                start.board.mqtt.receive(expected.sent[i], i == 0);
+        });
+        start.finish();
+
+        // Then each command runs once, and the door stays as the last one left it
+        TEST_ASSERT_EQUAL_STRING(expected.sessions, start.sessions().c_str());
+        TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
+    }
+}
+
 void test_a_command_that_the_broker_kept_while_the_bridge_was_away_is_ignored_and_cleared() {
     // Given a bridge in a status session, with WiFi off
     SessionStart start;
@@ -2130,6 +2153,7 @@ int main() {
     RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
     RUN_TEST(test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once);
     RUN_TEST(test_all_commands_that_arrive_before_wifi_goes_off_are_read_and_run_in_order);
+    RUN_TEST(test_a_command_that_has_arrived_runs_although_the_connection_ends_before_wifi_goes_off);
     RUN_TEST(test_a_repeated_open_before_wifi_goes_off_opens_the_door_once);
     RUN_TEST(test_a_second_toggle_before_wifi_goes_off_cancels_the_first);
     RUN_TEST(test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status);
@@ -2138,6 +2162,7 @@ int main() {
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_last_read);
     RUN_TEST(test_a_command_sent_while_wifi_is_off_does_not_run_later);
     RUN_TEST(test_a_retained_command_runs_once_when_it_arrives_before_wifi_goes_off);
+    RUN_TEST(test_the_kept_copy_of_a_command_that_ran_does_not_move_the_door_again);
     RUN_TEST(test_a_command_that_the_broker_kept_while_the_bridge_was_away_is_ignored_and_cleared);
     RUN_TEST(test_a_command_that_the_broker_kept_does_not_run_at_boot);
     RUN_TEST(test_a_kept_command_that_cannot_be_cleared_still_never_runs);
