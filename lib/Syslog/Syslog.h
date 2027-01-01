@@ -82,4 +82,7 @@ private:
     int unconfirmedTries = 0;
 };
 
+// keyble- and the last three bytes of the board's MAC address.
+std::string defaultDeviceName(const uint8_t (&mac)[6]);
+
 #endif // SYSLOG_H

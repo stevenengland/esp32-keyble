@@ -832,6 +832,20 @@ void test_a_name_that_breaks_the_message_header_fails_the_build() {
     }
 }
 
+void test_the_settings_have_their_defaults() {
+    TEST_ASSERT_EQUAL(514, SYSLOG_PORT);
+    TEST_ASSERT_EQUAL_STRING("info", SYSLOG_LEVEL);
+    TEST_ASSERT_EQUAL_STRING("esp32-keyble", SYSLOG_APP_NAME);
+#ifdef SYSLOG_HOST
+    TEST_FAIL_MESSAGE("a server is set by default");
+#endif
+}
+
+void test_the_default_device_name_ends_with_the_last_three_bytes_of_the_mac_address() {
+    const uint8_t mac[6] = {0x24, 0x6F, 0x28, 0x0A, 0xB1, 0xC2};
+    TEST_ASSERT_EQUAL_STRING("keyble-0ab1c2", defaultDeviceName(mac).c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -873,5 +887,7 @@ int main() {
     RUN_TEST(test_an_empty_server_fails_the_build);
     RUN_TEST(test_every_level_name_stands_for_its_level);
     RUN_TEST(test_a_name_that_breaks_the_message_header_fails_the_build);
+    RUN_TEST(test_the_settings_have_their_defaults);
+    RUN_TEST(test_the_default_device_name_ends_with_the_last_three_bytes_of_the_mac_address);
     return UNITY_END();
 }

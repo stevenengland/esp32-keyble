@@ -30,4 +30,4 @@ jobs:
       - name: Build firmware
         run: |
           cp include/secrets.h.template include/secrets.h
-          pio run -e esp32dev
+          pio run -e esp32dev -e esp32dev_syslog

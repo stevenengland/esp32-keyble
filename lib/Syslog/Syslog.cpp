@@ -42,6 +42,16 @@ std::string uptimeText(uint64_t uptimeMs) {
 }
 } // namespace
 
+std::string defaultDeviceName(const uint8_t (&mac)[6]) {
+    static const char HEX_DIGITS[] = "0123456789abcdef";
+    std::string name = "keyble-";
+    for (int i = 3; i < 6; i++) {
+        name += HEX_DIGITS[mac[i] >> 4];
+        name += HEX_DIGITS[mac[i] & 0x0F];
+    }
+    return name;
+}
+
 Syslog::Syslog(SyslogConfig config, void *memory, size_t memorySize, Clock &clock, SyslogConnection &connection,
                HostLookup &lookup)
     : config(config), buffer(memory, memorySize, clock), clock(clock), connection(connection), lookup(lookup),

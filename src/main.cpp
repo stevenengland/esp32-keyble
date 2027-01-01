@@ -13,6 +13,12 @@
 #include "Bridge.h"
 #include "Esp32BleTransport.h"
 #include "Log.h"
+#include "SyslogSettings.h"
+#ifdef SYSLOG_HOST
+#include "Esp32HostLookup.h"
+#include "Esp32SyslogConnection.h"
+#include "Syslog.h"
+#endif
 
 #define SECURE_MQTT_CON // Comment this out to use the unsecure one
 #ifdef SECURE_MQTT_CON
@@ -162,7 +168,45 @@ ArduinoWifi arduinoWifi;
 ArduinoMqtt arduinoMqtt(mqttClient);
 Esp32BleRadio bleRadio;
 Esp32Board board;
+
+#ifdef SYSLOG_HOST
+alignas(8) uint8_t syslogMemory[SYSLOG_BUFFER_BYTES];
+Esp32SyslogConnection syslogConnection;
+Esp32HostLookup hostLookup;
+Syslog *syslogClient;
+
+class SyslogDelivery : public LogDelivery
+{
+public:
+  void networkJoined() override { syslogClient->networkJoined(); }
+  bool waitsForAddress() override { return syslogClient->waitsForAddress(); }
+  void deliver() override { syslogClient->deliver(); }
+};
+SyslogDelivery logDelivery;
+
+std::string syslogDeviceName()
+{
+#ifdef SYSLOG_HOSTNAME
+  return SYSLOG_HOSTNAME;
+#else
+  uint8_t mac[6];
+  esp_efuse_mac_get_default(mac);
+  return defaultDeviceName(mac);
+#endif
+}
+
+void sendLogToSyslog()
+{
+  syslogClient = new Syslog({SYSLOG_HOST, SYSLOG_PORT, SyslogSettings::level(SYSLOG_LEVEL), SYSLOG_APP_NAME, syslogDeviceName()},
+                            syslogMemory, sizeof(syslogMemory), arduinoClock, syslogConnection, hostLookup);
+  Log::setSink([](Log::Level level, const std::string &line) {
+    Log::writeToConsole(level, line);
+    syslogClient->append(level, line);
+  });
+}
+#else
 NoLogDelivery logDelivery;
+#endif
 
 Esp32BleTransport *bleTransport;
 eQ3 *keyble;
@@ -194,6 +238,9 @@ void setup()
   delay(1000);
   Serial.begin(115200);
   Serial.setDebugOutput(true);
+#ifdef SYSLOG_HOST
+  sendLogToSyslog();
+#endif
 
   bleTransport = new Esp32BleTransport();
   keyble = new eQ3(*bleTransport, arduinoClock, esp_random, KeyBleMac, KeyBleUserKey, KeyBleUserId);
