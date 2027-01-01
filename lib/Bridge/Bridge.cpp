@@ -34,6 +34,11 @@ const uint32_t MQTT_RETRY_MAX_MS = 60000;
 const uint32_t MQTT_WAIT_SLICE_MS = 5000; // feeds the watchdog and checks WiFi this often
 const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 
+const uint32_t LOG_DELIVERY_INTERVAL_MS = 1000; // while idle
+const uint32_t LOG_ADDRESS_WAIT_MS = 2000;      // at boot, for the log server's address
+const uint32_t LOG_ADDRESS_CHECK_INTERVAL_MS = 100;
+const int MQTT_READS_BEFORE_DELIVERY = 10; // packets; bounds one pass under a busy command topic
+
 // A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
 const uint32_t BLE_LINK_CHECK_INTERVAL_MS = 100;
@@ -64,6 +69,17 @@ const char *mqttFailureReason(int state) {
     }
 }
 
+// The TLS code belongs to this attempt only after a network or TLS failure (state -2), and
+// only when negative; -1 means the connection was not opened. The code is logged with its
+// text, which says nothing for network errors.
+void logBrokerFailure(int state, const TlsError &tls) {
+    if (state == -2 && tls.code < 0 && tls.code != -1)
+        Log::warning("MQTT", "connect_failed",
+                     {{"reason", mqttFailureReason(state)}, {"rc", state}, {"tls_error", tls.code}, {"cause", tls.text}});
+    else
+        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
+}
+
 // The name of a command, or nullptr for any other character.
 const char *commandName(char command) {
     switch (command) {
@@ -90,8 +106,9 @@ bool isKnownLockState(int status) {
 } // namespace
 
 Bridge::Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, BleRadio &bleRadio,
-               Board &board, Clock &clock, eQ3 &keyble)
-    : config(config), wifi(wifi), mqtt(mqtt), bleRadio(bleRadio), board(board), clock(clock), keyble(keyble) {}
+               Board &board, Clock &clock, eQ3 &keyble, LogDelivery &logDelivery)
+    : config(config), wifi(wifi), mqtt(mqtt), bleRadio(bleRadio), board(board), clock(clock), keyble(keyble),
+      logDelivery(logDelivery) {}
 
 // A wait that keeps the task watchdog fed, so only a stuck bridge trips it.
 void Bridge::pause(uint32_t ms) {
@@ -107,6 +124,35 @@ bool Bridge::waitForBleLinkToClose() {
         pause(BLE_LINK_CHECK_INTERVAL_MS);
     }
     return true;
+}
+
+// A command can wait unread in the connection. True when one waits, or when there is still more to
+// read than one pass takes.
+bool Bridge::commandMayWait() {
+    for (int reads = 0; reads < MQTT_READS_BEFORE_DELIVERY && pendingCommands.empty() && mqtt.hasUnreadData(); reads++)
+        mqtt.loop();
+    return !pendingCommands.empty() || mqtt.hasUnreadData();
+}
+
+// The boot lines should go out before the first lock session, so the log server's address is
+// worth a short wait. A command from the owner ends it. False when the address is still not known.
+bool Bridge::waitForLogServerAddress() {
+    const uint32_t startedAt = clock.millis();
+    while (logDelivery.waitsForAddress()) {
+        if (commandMayWait() || clock.millis() - startedAt >= LOG_ADDRESS_WAIT_MS)
+            return false;
+        pause(LOG_ADDRESS_CHECK_INTERVAL_MS);
+    }
+    return true;
+}
+
+// A command from the owner comes first: a delivery can take up to 2 seconds.
+void Bridge::deliverLogIfNoCommandWaits() {
+    if (commandMayWait())
+        return;
+    board.feedWatchdog();
+    logDelivery.deliver();
+    board.feedWatchdog();
 }
 
 // Every deliberate restart says why first.
@@ -204,7 +250,11 @@ void Bridge::publishState() {
 bool Bridge::waitWhileWifiIsUp(uint32_t ms) {
     while (ms > 0) {
         uint32_t slice = ms < MQTT_WAIT_SLICE_MS ? ms : MQTT_WAIT_SLICE_MS;
-        pause(slice);
+        // The delivery takes its time out of the slice, so the retries stay as far apart.
+        const uint32_t sliceStart = clock.millis();
+        deliverLogIfNoCommandWaits();
+        const uint32_t spent = clock.millis() - sliceStart;
+        pause(spent < slice ? slice - spent : 0);
         ms -= slice;
         if (!wifi.isConnected())
             return false;
@@ -235,8 +285,7 @@ bool Bridge::setupMqtt() {
             return true;
         }
 
-        int state = mqtt.state();
-        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
+        logBrokerFailure(mqtt.state(), mqtt.lastTlsError());
         if (!failedBefore) {
             failedBefore = true;
             firstFailureAt = clock.millis();
@@ -283,6 +332,7 @@ void Bridge::setupWifi() {
     }
     Log::info("WiFi", "joined",
               {{"ssid", wifi.ssid()}, {"ip", wifi.localIp()}, {"rssi", wifi.rssi()}, {"quality_pct", wifiSignalQuality()}});
+    logDelivery.networkJoined();
 }
 
 // ---[Setup]-------------------------------------------------------------------
@@ -295,6 +345,8 @@ void Bridge::begin() {
     } while (!setupMqtt());
 
     greenLedOn(500);
+    if (waitForLogServerAddress())
+        deliverLogIfNoCommandWaits();
 
     // get lockstatus on boot
     enqueueCommand(COMMAND_STATUS);
@@ -341,7 +393,18 @@ void Bridge::loop() {
     if (waitForAnswer)
         finishCommandWhenAnswered();
 
+    deliverLogWhenIdle();
+
     board.feedWatchdog();
+}
+
+// At most once a second, and only when no session runs and no result waits.
+void Bridge::deliverLogWhenIdle() {
+    const bool idle = wifiActive && mqtt.connected() && !waitForAnswer && !statusUpdated;
+    if (!idle || clock.millis() - lastIdleDeliveryAt < LOG_DELIVERY_INTERVAL_MS)
+        return;
+    lastIdleDeliveryAt = clock.millis();
+    deliverLogIfNoCommandWaits();
 }
 
 // The restart waits for the result of the session to be published, so it is not lost.

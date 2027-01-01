@@ -1,6 +1,9 @@
 #ifndef TEST_SUPPORT_FAKE_BOARD_SERVICES_H
 #define TEST_SUPPORT_FAKE_BOARD_SERVICES_H
 
+#include <cstdint>
+#include <deque>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,6 +76,10 @@ public:
     int dropWifiAfterAttempts = -1; // WiFi goes away once this many attempts were made; -1 = never
     bool refusesPublish = false;
     bool refusesSubscribe = false;
+    TlsError tlsError{0, ""};
+    std::deque<std::string> incoming; // messages on the command topic that were not read yet
+    int unreadAcknowledgements = 0; // the broker answers every subscription before it sends messages
+    std::function<void(const std::string &)> onMessage;
 
     // The broker connection is lost while WiFi stays up.
     void dropSession() { session = false; }
@@ -98,8 +105,11 @@ public:
     }
 
     int state() override { return session ? 0 : failureState; }
+    TlsError lastTlsError() override { return tlsError; }
     bool subscribe(const std::string &topic) override {
         subscriptions.push_back(topic);
+        if (!refusesSubscribe)
+            unreadAcknowledgements++;
         return !refusesSubscribe;
     }
 
@@ -110,7 +120,20 @@ public:
         return true;
     }
 
-    void loop() override {}
+    bool hasUnreadData() override { return connected() && (unreadAcknowledgements > 0 || !incoming.empty()); }
+
+    // One packet per call, as the MQTT library reads them.
+    void loop() override {
+        if (!hasUnreadData())
+            return;
+        if (unreadAcknowledgements > 0) {
+            unreadAcknowledgements--;
+            return;
+        }
+        const std::string message = incoming.front();
+        incoming.pop_front();
+        onMessage(message);
+    }
 
     std::string lastPublished(const std::string &topic) const {
         for (auto it = published.rbegin(); it != published.rend(); ++it)
@@ -192,6 +215,8 @@ public:
     void yield() override {}
     ResetReason resetReason() override { return lastReset; }
 
+    uint32_t unfedMs() { return clock.millis() - lastFeed; }
+
     void armWatchdog() {
         lastFeed = clock.millis();
         longestGap = 0;
@@ -207,6 +232,36 @@ private:
     Clock &clock;
     uint32_t lastFeed = 0;
     uint32_t longestGap = 0;
+};
+
+// A log server as Bridge sees it.
+class FakeLogDelivery : public LogDelivery {
+public:
+    explicit FakeLogDelivery(Clock &clock) : clock(clock) {}
+
+    uint32_t addressKnownAt = 0; // clock reading from which on no lookup is pending
+    uint32_t attemptMs = 0;      // how long one delivery takes
+    std::vector<uint32_t> attemptTimes;
+    std::function<void()> onNetworkJoined;
+    std::function<void()> onDeliver;
+
+    void networkJoined() override {
+        if (onNetworkJoined)
+            onNetworkJoined();
+    }
+
+    bool waitsForAddress() override { return clock.millis() < addressKnownAt; }
+
+    void deliver() override {
+        attemptTimes.push_back(clock.millis());
+        if (onDeliver)
+            onDeliver();
+        if (attemptMs > 0)
+            clock.delay(attemptMs);
+    }
+
+private:
+    Clock &clock;
 };
 
 #endif // TEST_SUPPORT_FAKE_BOARD_SERVICES_H

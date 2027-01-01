@@ -13,6 +13,12 @@
 #include "Bridge.h"
 #include "Esp32BleTransport.h"
 #include "Log.h"
+#include "SyslogSettings.h"
+#ifdef SYSLOG_HOST
+#include "Esp32HostLookup.h"
+#include "Esp32SyslogConnection.h"
+#include "Syslog.h"
+#endif
 
 #define SECURE_MQTT_CON // Comment this out to use the unsecure one
 #ifdef SECURE_MQTT_CON
@@ -59,8 +65,10 @@ public:
   }
   bool connected() override { return client.connected(); }
   int state() override { return client.state(); }
+  TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
+  bool hasUnreadData() override; // defined behind wifiClient
   void loop() override { client.loop(); }
 
 private:
@@ -145,11 +153,64 @@ WiFiClient wifiClient;
 
 PubSubClient mqttClient(wifiClient);
 
+// What client.loop() itself asks before it reads.
+bool ArduinoMqtt::hasUnreadData() { return wifiClient.available() > 0; }
+
+TlsError ArduinoMqtt::lastTlsError()
+{
+#ifdef SECURE_MQTT_CON
+  char text[128] = "";
+  const int code = wifiClient.lastError(text, sizeof(text));
+  return {code, text};
+#else
+  return {0, ""};
+#endif
+}
+
 ArduinoClock arduinoClock;
 ArduinoWifi arduinoWifi;
 ArduinoMqtt arduinoMqtt(mqttClient);
 Esp32BleRadio bleRadio;
 Esp32Board board;
+
+#ifdef SYSLOG_HOST
+alignas(8) uint8_t syslogMemory[SYSLOG_BUFFER_BYTES];
+Esp32SyslogConnection syslogConnection;
+Esp32HostLookup hostLookup;
+Syslog *syslogClient;
+
+class SyslogDelivery : public LogDelivery
+{
+public:
+  void networkJoined() override { syslogClient->networkJoined(); }
+  bool waitsForAddress() override { return syslogClient->waitsForAddress(); }
+  void deliver() override { syslogClient->deliver(); }
+};
+SyslogDelivery logDelivery;
+
+std::string syslogDeviceName()
+{
+#ifdef SYSLOG_HOSTNAME
+  return SYSLOG_HOSTNAME;
+#else
+  uint8_t mac[6];
+  esp_efuse_mac_get_default(mac);
+  return defaultDeviceName(mac);
+#endif
+}
+
+void sendLogToSyslog()
+{
+  syslogClient = new Syslog({SYSLOG_HOST, SYSLOG_PORT, SyslogSettings::level(SYSLOG_LEVEL), SYSLOG_APP_NAME, syslogDeviceName()},
+                            syslogMemory, sizeof(syslogMemory), arduinoClock, syslogConnection, hostLookup);
+  Log::setSink([](Log::Level level, const std::string &line) {
+    Log::writeToConsole(level, line);
+    syslogClient->append(level, line);
+  });
+}
+#else
+NoLogDelivery logDelivery;
+#endif
 
 Esp32BleTransport *bleTransport;
 eQ3 *keyble;
@@ -181,13 +242,16 @@ void setup()
   delay(1000);
   Serial.begin(115200);
   Serial.setDebugOutput(true);
+#ifdef SYSLOG_HOST
+  sendLogToSyslog();
+#endif
 
   bleTransport = new Esp32BleTransport();
   keyble = new eQ3(*bleTransport, arduinoClock, esp_random, KeyBleMac, KeyBleUserKey, KeyBleUserId);
   // pin to core 1 (where the Arduino main loop resides), priority 1
   xTaskCreatePinnedToCore(&lockWorkerTask, "worker", 10000, keyble, 1, nullptr, 1);
 
-  bridge = new Bridge({MqttTopic, KeyBleKeyCode}, arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble);
+  bridge = new Bridge({MqttTopic, KeyBleKeyCode}, arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
   // Watch the boot too: the WiFi and MQTT waits in begin() feed the watchdog.
   esp_task_wdt_init(WDT_TIMEOUT, true); // Initialize ESP32 Task WDT
   esp_task_wdt_add(NULL);               // Subscribe to the Task WDT

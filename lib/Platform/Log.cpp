@@ -8,18 +8,8 @@
 #endif
 
 namespace {
-// One write per line, so that lines from different tasks do not run into each other.
-void writeToConsole(Log::Level, const std::string &line) {
-    const std::string text = line + "\r\n";
-#ifdef ARDUINO
-    Serial.write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
-#else
-    fwrite(text.data(), 1, text.size(), stdout);
-#endif
-}
-
 Log::Sink &sink() {
-    static Log::Sink current = writeToConsole;
+    static Log::Sink current = Log::writeToConsole;
     return current;
 }
 
@@ -112,6 +102,16 @@ void Log::Field::appendTo(std::string &line) const {
         appendText(line, text, length);
     else
         appendDecimal(line, number);
+}
+
+// One write per line, so that lines from different tasks do not run into each other.
+void Log::writeToConsole(Level, const std::string &line) {
+    const std::string text = line + "\r\n";
+#ifdef ARDUINO
+    Serial.write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+#else
+    fwrite(text.data(), 1, text.size(), stdout);
+#endif
 }
 
 void Log::setSink(Sink newSink) {

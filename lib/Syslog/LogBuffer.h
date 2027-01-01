@@ -1,0 +1,54 @@
+#ifndef LOG_BUFFER_H
+#define LOG_BUFFER_H
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include "Clock.h"
+#include "Log.h"
+#include "Mutex.h"
+
+// The lines that wait for delivery, oldest first, in one block of memory from
+// outside. Every line gets the next number, so a gap in the numbers means lost
+// lines. When the block is full, the oldest lines make room. Usable from any
+// task; the lock is held only while a line is copied.
+class LogBuffer {
+public:
+    struct Line {
+        Log::Level level;
+        uint32_t seq;
+        uint64_t uptimeMs;
+        std::string text;
+    };
+    static const size_t MAX_LINE_BYTES = 512; // the rest is cut off
+
+    // The block must be aligned to 8 bytes. All state is in it, without pointers.
+    LogBuffer(void *memory, size_t size, Clock &clock);
+
+    void append(Log::Level level, const std::string &text);
+
+    // The clock starts again after 49.7 days. Call this more often than that, so that the uptime
+    // stays right when no line is logged for so long.
+    void followClock();
+
+    // The first line whose number is `seq` or higher. False when there is none.
+    bool read(uint32_t seq, Line &line);
+    // The lowest number that did not arrive and was not reported as lost yet. When the oldest
+    // line here has a higher number, the lines between were lost.
+    uint32_t nextToDeliver();
+    // The lines up to this number arrived.
+    void confirm(uint32_t lastSeq);
+    // The lines up to this number are given up. They become lost lines.
+    void discard(uint32_t lastSeq);
+
+private:
+    struct State;
+    struct Header;
+    State &state;
+    uint8_t *ring;
+    size_t ringSize;
+    Clock &clock;
+    Mutex mutex;
+};
+
+#endif // LOG_BUFFER_H

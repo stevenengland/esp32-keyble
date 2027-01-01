@@ -1,7 +1,8 @@
 # Syslog hardware checks
 
-Measurements the syslog work depends on, taken on the board before that code is
-written. The pass rules were fixed before measuring.
+Measurements the syslog work depends on, taken on the board before that code was
+written, and checks of the finished client. The pass rules of the measurements
+were fixed before measuring.
 
 ## Setup
 
@@ -21,7 +22,7 @@ written. The pass rules were fixed before measuring.
 
 | Check | Verdict | Consequence |
 |---|---|---|
-| Free heap with MQTT over TLS and a second connection | Provisional, not passed | 8 KB buffer and 4 KB batches until the delivery slice confirms or reduces them |
+| Free heap with MQTT over TLS and a second connection | Pass | 8 KB buffer and 4 KB batches |
 | Duration of one delivery, and the receiver's close | Pass | Time split below |
 | Name lookup | Pass | Host names can be supported |
 | Memory contents after restart, crash and watchdog reset | Pass | Unsent lines can survive these resets |
@@ -34,18 +35,32 @@ connection opens, the largest free block with both open is at least 8192 bytes,
 and the lowest free heap over the sessions is at least 20480 bytes. Otherwise
 1 KB batches and a 4 KB buffer.
 
-**Result: provisional, not passed.** Two conditions held in every sample: the
-second connection opened, and the largest free block with both open was 80320
-bytes (at least 8192). The third is open: the lowest free heap over a full status
-session needs the lock connected. No lock was within reach while these samples
-were taken, so no session got as far as connecting. The lowest value seen without
-a lock connection was 108400 bytes.
+**Result: pass.** The second connection opened every time, the largest free
+block with both open was 80320 bytes, and the lowest free heap over full status
+sessions with the lock connected was 100632 bytes. The buffer stays at 8 KB and
+the batches at 4 KB.
 
-**Provisional sizes: an 8 KB buffer and 4 KB batches.** The delivery slice
-measures the lowest free heap over at least ten full status sessions in a row,
-with a delivery after each. It keeps these sizes only if that value is at least
-20480 bytes, and otherwise reduces them to the fallback: a 4 KB buffer and 1 KB
-batches.
+### With the finished client
+
+Boot and eleven status requests, 12 sessions in a row, each followed by a
+delivery, with MQTT over TLS and a receiver on another machine. The earlier
+figures were taken before the client was written, and without a lock connection.
+All values are bytes.
+
+| Value | Earlier | Finished client |
+|---|---|---|
+| Lowest free heap since boot | 108400 | 100632 |
+| Largest free block during a delivery, lowest | 80320 | 80320 |
+| Free heap during a delivery, lowest | 126496 | 125772 |
+
+The lowest free heap since boot after each session was 110300, 106004, 103828,
+102020, 102020, 101724, 101724, 101724, 100632, 100632, 100632 and 100632. It
+fell mostly in the first four sessions, had two more small steps, and did not
+fall from the ninth session to the twelfth. Twelve sessions do not rule out
+further small steps. The measured firmware also carried the search for
+credentials, which uses some memory itself.
+
+### Samples taken before the client was written
 
 The planned 8 KB buffer was already reserved. A sample was taken each time MQTT
 over TLS had connected: alone, then with a 4 KB batch allocated and written over
@@ -93,8 +108,14 @@ attempt. The connect is capped at 1000 ms (the larger of 1000 ms and four times
 the worst measured connect, never above 1500 ms). Writing and waiting for the
 close share whatever remains.
 
-These times are for a receiver on the same network. A receiver behind a router
-was not measured.
+These times are for a receiver on the same network.
+
+With the finished client and a receiver behind a router, 13 of 14 deliveries
+were confirmed by the receiver's close. For those, in milliseconds as minimum /
+median / maximum: connect 11 / 12 / 13, write 2 / 2 / 3, wait for the close
+58 / 62 / 83 (with the 50 ms wait for a late reset), total 76 / 81 / 101. One
+delivery was not confirmed within 2000 ms. Its batch was sent again after the
+next session and confirmed then.
 
 ### Calls that work
 
@@ -230,11 +251,133 @@ char text[128] = "";
 int code = secure.lastError(text, sizeof(text));
 ```
 
+## Delivery by the finished client
+
+The finished client was checked on the board with the lock in range.
+
+### How
+
+- The test firmware was a throwaway copy of the bridge that ignores all MQTT
+  messages and has the calls that open, unlock, lock and toggle removed. Only the
+  status was requested, over USB.
+- It searched every line above `trace`, and every message it sent or would have
+  sent, for the WiFi password, the MQTT user and password and both lock keys, as
+  they are and as the log escapes them.
+- Without a connection: the messages were built and printed, not sent.
+- With a receiver on the board itself, at `localhost`, which takes one connection
+  at a time and misbehaves on some of them.
+- With a documentation address that does not answer.
+- With a stand-in on the board for a receiver that closes and then resets.
+- With a receiver on another machine. Every batch was searched for the
+  credentials before it was sent, and nothing would have been sent after a find.
+
+### Credentials and raw lock data
+
+Nothing was found, in a normal run (140 lines checked) and in a run with a lock
+that does not exist, a broker without TLS and a WiFi network that does not exist
+(40 lines checked). All five credentials were searched; none was empty or too
+short to search.
+
+### Receiver on the board
+
+| Case | Expected | Seen |
+|---|---|---|
+| Receiver starts after the first failure | `delivery_failed`, later `delivery_restored`, no line lost | as expected, `reason=connect_failed`, the first line received has `seq=1` |
+| Lines of the status sessions, also those written without WiFi | the same as on serial, complete, in order, with their levels | 115 of 115 lines at info and above, no number missing |
+| Receiver reads and closes | confirmed | confirmed every time |
+| Receiver resets the connection at once, or after a while without reading | not confirmed, sent again | as expected |
+| Receiver never reads, or reads and never closes | not confirmed after 2 seconds, sent again | as expected; a status request afterwards completed |
+| Three tries without a close | batch dropped, one `lines_dropped` | as expected, although the receiver had read the lines |
+
+Address that does not answer: every attempt ended with `reason=connect_failed`
+after 1001 ms, and the status requests completed. A name with a well-known public
+address was looked up correctly, and a name under `.invalid` failed.
+
+- Longest attempt: 2001 ms, the 2000 ms limit and 1 ms of measurement.
+- Confirmed deliveries took 59 / 61 / 418 ms (minimum / median / maximum). This
+  includes 50 ms of waiting for a late reset, and for the large batches the time
+  the receiver on the board needed to print them.
+- A task with a 2 KB stack logged the longest line without a crash, with 1076
+  bytes of stack to spare (1008 in the lowest run).
+
+### Receiver on another machine
+
+This receiver was behind a router. All 163 lines at info and above arrived and
+were confirmed, the same text in the same order as on serial, with no number
+missing. The credential search found nothing (840 lines checked). The 14 lines
+of the one unconfirmed delivery were sent twice, so a receiver can hold them
+twice, with the same `seq` and `uptime`.
+
+What the receiver stored was compared afterwards: all 163 lines, 135 at info and
+28 at warning, none missing, only `seq` 76 to 89 twice, and severity and
+structure right on all 177 stored lines, with no credential in them.
+
+It stored 10 of those 14 lines at once and the other 4 about 3 seconds later. The
+likely cause is one lost packet: lwIP in this core first sends again after 3000 ms
+(`CONFIG_LWIP_TCP_RTO_TIME` in the core's `sdkconfig.h`, compiled into the
+library), longer than the 2000 ms of an attempt. The code stays as it is: the
+result is a repeated batch, not a loss.
+
+### The receiver's close after the review
+
+The board's sockets cannot send a close and then a reset, so this receiver was not
+another machine but a stand-in built on lwIP's raw API, on the network task. The
+connection class was the unchanged one. In the reset cases the stand-in took
+nothing (closed receive window), closed 20 ms after accepting and reset a set time
+after its close. So the client's lines and its close were still on their way when
+the reset arrived. Each case ran with one line of 120 bytes and with a batch of 34
+lines (4080 bytes).
+
+| Receiver | Attempts per size | Confirmed, 120 bytes | Confirmed, 4080 bytes | Time, ms |
+|---|---|---|---|---|
+| Resets 1 ms after its close | 20 | 0 | 0 | 73 to 75 |
+| Resets 10 ms after its close | 20 | 0 | 0 | 73 to 76 |
+| Resets 30 ms after its close | 20 | 0 | 0 | 72 to 76 |
+| Reads to the end and closes | 20 | 20 | 20 | 55 to 59 |
+| Never closes | 3 | 0 | 0 | 2000 to 2002 |
+
+With the connection class from before the change, the resets after 10 and 30 ms
+went unseen: confirmed 20 of 20 times in each case and size. After 1 ms it still
+saw them.
+
+A reset that arrives after the receiver has acknowledged the client's close is not
+seen: lwIP then holds the connection in `TIME_WAIT`, which ignores a reset. A
+stand-in that read the lines first and closed after them was confirmed every time
+(10 of 10 at each size), and had no connection left to send a reset from.
+
+The other runs were repeated with the final code:
+
+- Receiver on the board, four status sessions: 128 lines at info and above, the
+  same text and order as on serial, no number missing. Every connection that was
+  read and closed was confirmed, the others were not, and one batch was dropped
+  after three tries, with `lines_dropped`. 20 deliveries started while the bridge
+  was idle. Longest attempt 2001 ms, 1076 bytes of stack to spare.
+- Without a connection, boot and two status sessions: nothing found in 200 lines.
+- Lowest free heap since boot: 96152 bytes with the receiver on the board (95900
+  before the change), 104624 bytes without a connection (104312).
+
+### What the board showed and the native tests could not
+
+- No close was believed at first. When `recv()` returns 0, lwIP keeps `ENOTCONN`
+  as the socket's error, and `SO_ERROR` reports a kept error before the state of
+  the connection. The client no longer asks `SO_ERROR` at this point.
+- A review found afterwards that a reset right behind a close was lost: once
+  `recv()` has reached the end of the stream, lwIP closes the connection in full
+  and drops its error callback. The client now waits 50 ms before each read, not
+  after the last one, so that `recv()` itself reports the reset. The results in
+  the sections before "The receiver's close after the review" were measured before
+  this change.
+- A socket of the board's own stack that closes with unread data ends with a
+  normal close, not a reset, so the client takes it as read. The two peers that
+  close without reading therefore reset the connection here, as a receiver on
+  another system does. A receiver that closes normally without having read is
+  not something the bridge can see.
+
 ## Not measured
 
-- **Lowest free heap over a full status session**, with the lock connected. The
-  delivery slice measures it; the buffer and batch sizes are provisional until
-  then.
 - A real power cut.
 - A crash or a watchdog reset while WiFi is on.
-- Delivery to a receiver behind a router, or to one that reads slowly.
+- Delivery to a receiver that reads slowly.
+- A close with a reset behind it from a receiver on another machine.
+- A command that arrives over MQTT during a delivery: the board checks publish
+  to no command topic. Native tests cover it.

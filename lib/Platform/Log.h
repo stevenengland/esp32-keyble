@@ -35,6 +35,7 @@ using Fields = std::initializer_list<Field>;
 // Install it before other tasks start.
 using Sink = std::function<void(Level level, const std::string &line)>;
 void setSink(Sink sink); // null: back to the serial console
+void writeToConsole(Level level, const std::string &line); // the sink used by default
 
 void error(const char *area, const char *event, Fields fields = {});
 void warning(const char *area, const char *event, Fields fields = {});

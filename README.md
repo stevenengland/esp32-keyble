@@ -37,7 +37,9 @@ scripts/test.ps1 run -e esp32dev  # firmware build
 ```
 
 `scripts/test.sh` does the same from a POSIX shell. CI runs both on every pull
-request.
+request. It also builds `esp32dev_syslog`, the firmware with a syslog server
+set. That environment is only built, never flashed: its address is reserved for
+documentation.
 
 To check the lock connection on the bench without MQTT, open the serial monitor
 (115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
@@ -64,6 +66,85 @@ level=info area=Lock event=state_received state=locked code=3
   `level=warning area=BLE event=link_lost reason=520 hci=0x08 cause="connection timeout"`.
 - Before the bridge restarts itself it logs `event=restart reason=<reason>`,
   with the reason `wifi_join_failed`, `mqtt_connect_failed` or `ble_link_stuck`.
+
+### Sending the log to a syslog server
+
+The bridge can also send its log lines to a syslog server: over TCP, as RFC 5424
+messages with octet counting, without TLS. Set the server in `include/secrets.h`
+and build the firmware again. Every setting takes effect at build time.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SYSLOG_HOST` | not set | Host name or IPv4 address, for example `"syslog.example"` or `"192.0.2.1"`. Without it nothing is sent. |
+| `SYSLOG_PORT` | `514` | TCP port of the receiver. |
+| `SYSLOG_LEVEL` | `"info"` | The least severe level that is sent: `"error"`, `"warning"`, `"info"` or `"debug"`. |
+| `SYSLOG_APP_NAME` | `"esp32-keyble"` | App name in the message header, at most 48 characters. |
+| `SYSLOG_HOSTNAME` | `keyble-` and the last six digits of the MAC address | Device name in the message header, at most 255 characters. |
+
+- App name and device name are visible ASCII without spaces. Anything else stops
+  the build, as do an empty server name and an unknown level.
+- `trace`, the raw lock messages, is available only over USB. A build with
+  `SYSLOG_LEVEL "trace"` stops.
+- The lines hold network names, the IP address and the lock state, and they are
+  sent unencrypted.
+- Set the server in one place. When a build flag sets `SYSLOG_HOST` too, the
+  value in `secrets.h` wins.
+- The receiver has to close the connection after it has read what the bridge
+  sent. Only then does the bridge count the lines as delivered.
+
+#### Times
+
+The bridge has no clock, so the receiver stamps the lines when they arrive.
+During a lock session WiFi is off, so the lines of a session arrive together
+afterwards and have nearly the same time. `uptime`, the seconds since the bridge
+started, shows the true spacing. `seq`, the number of the line, is the order.
+
+#### What the numbers say
+
+- A gap in `seq` is a loss. `event=lines_dropped count=<n>` says how many lines
+  are missing, and its own `seq` is the number of the last lost one. At level
+  `error` only the gap shows.
+- A restart loses what was not sent yet, and `seq` and `uptime` start again.
+- A line can arrive twice with the same `seq` and `uptime`, when the receiver did
+  not confirm it the first time; one lost packet can be enough for that. After
+  three tries without confirmation the lines count as dropped, although the
+  receiver may have them.
+- `event=delivery_failed` says that the server became unreachable, and
+  `event=delivery_restored` that it is reachable again. Only these changes are
+  logged. The bridge tries again after 5 seconds, then less often, about once a
+  minute at the end.
+- While the server does not answer, a command can take up to 2 seconds longer.
+
+| `reason` of `delivery_failed` | Meaning |
+|---|---|
+| `lookup_failed` | The lookup gave no address: the name is unknown, or no name server is set or answers. |
+| `lookup_timeout` | The name server did not answer within 5 seconds. |
+| `connect_failed` | No TCP connection to the server and port. |
+| `write_failed` | The connection broke before everything was sent. |
+| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time. The receiver or the network path can be the cause. |
+
+#### Following a session in Loki
+
+The lines of one session sort by `seq`. Put your own labels in front:
+
+```logql
+{<your labels>} | logfmt | area=~"Command|BLE|Lock"
+{<your labels>} | logfmt | level=~"warning|error"
+{<your labels>} | logfmt | event="lines_dropped"
+```
+
+#### Nothing arrives
+
+First look at the log over USB.
+
+- With `event=delivery_failed`, go by its reason.
+- Without it, check that the build has a `SYSLOG_HOST`. If it has one, the
+  receiver took the bytes, which does not mean that it kept the lines. Check
+  that it
+  - allows the bridge as a sender,
+  - expects plain TCP on that port, not UDP or TLS,
+  - expects RFC 5424 with octet counting, not lines ended by a newline,
+  - has no rate limit that silently drops the burst after a lock session.
 
 Step by step setup:
 

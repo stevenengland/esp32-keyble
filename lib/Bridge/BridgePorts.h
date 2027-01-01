@@ -17,16 +17,26 @@ public:
     virtual std::string localIp() = 0;
 };
 
+// What the TLS library kept. Code 0: nothing. It belongs to the last connect() only when state() is
+// then -2 (network or TLS failure) and the code is negative and not -1; otherwise it can be left from
+// an earlier connection or mean nothing, and must not be logged.
+struct TlsError {
+    int code;
+    std::string text;
+};
+
 class MqttConnection {
 public:
     virtual ~MqttConnection() = default;
     virtual bool connect() = 0;
     virtual bool connected() = 0;
     virtual int state() = 0; // PubSubClient connection state code
+    virtual TlsError lastTlsError() = 0;
     // False when the connection did not take the request.
     virtual bool subscribe(const std::string &topic) = 0;
     virtual bool publish(const std::string &topic, const std::string &message) = 0;
-    virtual void loop() = 0;
+    virtual bool hasUnreadData() = 0; // true while loop() still has something to read
+    virtual void loop() = 0;          // reads at most one packet
 };
 
 class BleRadio {
@@ -53,6 +63,23 @@ public:
     virtual void feedWatchdog() = 0;
     virtual void yield() = 0;
     virtual ResetReason resetReason() = 0;
+};
+
+// Takes waiting log lines to a server. Bridge only picks the moment; no call fails.
+class LogDelivery {
+public:
+    virtual ~LogDelivery() = default;
+    virtual void networkJoined() = 0;   // a server given by name can be looked up now
+    virtual bool waitsForAddress() = 0; // true while that lookup has no answer yet; never blocks
+    virtual void deliver() = 0;         // at most one attempt, which blocks for up to 2 seconds
+};
+
+// For a bridge without a log server.
+class NoLogDelivery : public LogDelivery {
+public:
+    void networkJoined() override {}
+    bool waitsForAddress() override { return false; }
+    void deliver() override {}
 };
 
 #endif // BRIDGE_PORTS_H

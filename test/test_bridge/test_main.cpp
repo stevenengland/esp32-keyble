@@ -35,17 +35,22 @@ struct BridgeOnFakeBoard {
     FakeMqtt mqtt{wifi, clock};
     FakeBleRadio radio{clock};
     FakeBoard board{clock};
+    FakeLogDelivery logDelivery{clock};
     eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
     Bridge bridge;
+    std::function<void()> alsoWhileWaiting; // what a test adds to the other tasks
 
     explicit BridgeOnFakeBoard(const std::string &keyCard = "")
-        : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble) {
+        : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
+        mqtt.onMessage = [this](const std::string &payload) { bridge.onMqttMessage(payload); };
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
             if (clock.millis() > RUNAWAY_MS)
                 TEST_FAIL_MESSAGE("the bridge is still waiting after a virtual day");
             keyble.poll();
             lock.deliverEvents();
+            if (alsoWhileWaiting)
+                alsoWhileWaiting();
         };
     }
 
@@ -72,6 +77,29 @@ struct BridgeOnFakeBoard {
         return mqtt.lastPublished(TOPIC + suffix) == message;
     }
 };
+
+// How long the bridge takes to boot when nothing is looked up.
+uint32_t bootMsWithoutLookup() {
+    BridgeOnFakeBoard board;
+    const uint32_t start = board.clock.millis();
+    board.bridge.begin();
+    return board.clock.millis() - start;
+}
+
+// Boots a bridge whose first connect to the broker fails this way and returns the line about it.
+std::string brokerFailureLine(int state, const TlsError &tlsError) {
+    LogCapture log;
+    BridgeOnFakeBoard board;
+    board.mqtt.connectFailures = 1;
+    board.mqtt.failureState = state;
+    board.mqtt.tlsError = tlsError;
+    board.bridge.begin();
+    TEST_ASSERT_EQUAL(1, log.count("event=connect_failed"));
+    for (const LogCapture::Entry &entry : log.entries)
+        if (entry.line.find("event=connect_failed") != std::string::npos)
+            return entry.line;
+    return "";
+}
 } // namespace
 
 void setUp() {
@@ -1123,6 +1151,293 @@ void test_the_key_check_notices_a_key() {
     TEST_ASSERT_TRUE(noticed);
 }
 
+void test_the_boot_lines_are_delivered_before_the_first_lock_session() {
+    // Given a bridge with a log server
+    BridgeOnFakeBoard board;
+    board.logDelivery.onDeliver = [&] {
+        TEST_ASSERT_TRUE(board.mqtt.connected());
+        TEST_ASSERT_FALSE(board.radio.on);
+    };
+
+    // When it boots
+    board.bridge.begin();
+
+    // Then one delivery ran, after MQTT had connected, and the lock session starts after it
+    TEST_ASSERT_EQUAL(1, board.logDelivery.attemptTimes.size());
+    board.bridge.loop();
+    TEST_ASSERT_TRUE(board.radio.on);
+}
+
+void test_an_idle_bridge_delivers_at_most_once_per_second() {
+    // Given an idle bridge
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.logDelivery.attemptTimes.clear();
+
+    // When it is idle for 10 seconds
+    board.runUntil([] { return false; }, 10 * SECOND_MS);
+
+    // Then it delivered about every second, never more often
+    const std::vector<uint32_t> &times = board.logDelivery.attemptTimes;
+    TEST_ASSERT_GREATER_OR_EQUAL(9, times.size());
+    for (size_t i = 1; i < times.size(); i++)
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(SECOND_MS, times[i] - times[i - 1]);
+}
+
+void test_no_delivery_during_a_lock_session_or_before_its_result_is_published() {
+    // Given an idle bridge with a log server
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.logDelivery.attemptTimes.clear();
+
+    // When a status session runs
+    board.logDelivery.onDeliver = [&] {
+        TEST_ASSERT_FALSE(board.radio.on);
+        TEST_ASSERT_TRUE(board.wifi.isConnected());
+        TEST_ASSERT_TRUE(board.published("/task", "waiting")); // the last message of a result
+    };
+    board.bridge.onMqttMessage("1");
+    board.bridge.loop();
+    TEST_ASSERT_TRUE(board.radio.on);
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then no delivery ran meanwhile, and the next idle pass has one
+    board.runUntil([&] { return !board.logDelivery.attemptTimes.empty(); }, 2 * SECOND_MS);
+    TEST_ASSERT_EQUAL(1, board.logDelivery.attemptTimes.size());
+}
+
+void test_no_delivery_between_two_waiting_commands() {
+    // Given an idle bridge that gets two commands at once
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.published.clear();
+    std::vector<size_t> resultsAtDelivery;
+    board.logDelivery.onDeliver = [&] { resultsAtDelivery.push_back(board.publishedOn("/state").size()); };
+
+    // When both have run
+    board.bridge.onMqttMessage("1");
+    board.bridge.onMqttMessage("3");
+    board.runUntil([&] { return !resultsAtDelivery.empty(); });
+
+    // Then the first delivery came after the second result
+    TEST_ASSERT_EQUAL(2, resultsAtDelivery.at(0));
+}
+
+void test_lines_are_delivered_while_the_broker_is_unreachable() {
+    // Given a broker that refuses three times, and a log server that takes 2 seconds for each delivery
+    BridgeOnFakeBoard board;
+    board.mqtt.connectFailures = 3;
+    board.logDelivery.attemptMs = 2000;
+    int whileDisconnected = 0;
+    board.logDelivery.onDeliver = [&] { whileDisconnected += board.mqtt.connected() ? 0 : 1; };
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it delivered in every wait, and the waits did not get longer
+    TEST_ASSERT_GREATER_OR_EQUAL(3, whileDisconnected);
+    TEST_ASSERT_EQUAL(5, gapAfterAttemptSeconds(board.mqtt, 0));
+    TEST_ASSERT_EQUAL(10, gapAfterAttemptSeconds(board.mqtt, 1));
+}
+
+void test_no_delivery_while_a_command_waits_unread_in_the_connection() {
+    // Given an owner who sends "lock" as soon as the result of a status session says "waiting"
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    bool sent = false;
+    board.alsoWhileWaiting = [&] {
+        if (!sent && board.published("/task", "waiting")) {
+            sent = true;
+            board.mqtt.incoming.push_back("3");
+        }
+    };
+    int deliveriesWithTheCommandUnread = 0;
+    board.logDelivery.onDeliver = [&] { deliveriesWithTheCommandUnread += board.mqtt.incoming.empty() ? 0 : 1; };
+
+    // When both sessions have run
+    board.runUntil([&] { return board.publishedOn("/state").size() == 2; });
+
+    // Then no delivery started while the command was waiting
+    TEST_ASSERT_EQUAL(2, board.publishedOn("/state").size());
+    TEST_ASSERT_EQUAL(0, deliveriesWithTheCommandUnread);
+}
+
+void test_the_boot_delivers_nothing_while_a_command_waits_unread() {
+    // Given a server that needs no lookup, and a command that arrived while the bridge connected
+    BridgeOnFakeBoard board;
+    board.mqtt.incoming.push_back("3");
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then there is no delivery
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+}
+
+void test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits() {
+    // Given an idle bridge that gets a command, and then the broker is lost for three attempts
+    BridgeOnFakeBoard board;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.logDelivery.attemptTimes.clear();
+    board.bridge.onMqttMessage("1");
+    board.mqtt.dropSession();
+    board.mqtt.connectFailures = 3;
+
+    // When the bridge reconnects
+    board.bridge.loop();
+
+    // Then nothing was delivered: the command came first
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+    TEST_ASSERT_TRUE(board.radio.on);
+}
+
+void test_the_watchdog_is_fed_right_before_and_after_a_delivery() {
+    // Given a log server that takes the full 2 seconds
+    BridgeOnFakeBoard board;
+    board.logDelivery.attemptMs = 2000;
+    board.logDelivery.onDeliver = [&] { TEST_ASSERT_EQUAL(0, board.board.unfedMs()); };
+
+    // When the boot lines are delivered
+    board.bridge.begin();
+
+    // Then the watchdog was fed on both sides of it
+    TEST_ASSERT_EQUAL(1, board.logDelivery.attemptTimes.size());
+    TEST_ASSERT_EQUAL(0, board.board.unfedMs());
+}
+
+void test_the_server_can_be_looked_up_as_soon_as_wifi_has_joined() {
+    // Given a bridge that has not booted yet
+    BridgeOnFakeBoard board;
+    int joins = 0;
+    board.logDelivery.onNetworkJoined = [&] {
+        joins++;
+        TEST_ASSERT_TRUE(board.wifi.isConnected());
+        TEST_ASSERT_FALSE(board.mqtt.connected());
+    };
+
+    // When it boots, and when it is back from its first lock session
+    board.bridge.begin();
+    TEST_ASSERT_EQUAL(1, joins);
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+
+    // Then it told the log delivery each time, before MQTT was connected
+    TEST_ASSERT_EQUAL(2, joins);
+}
+
+void test_the_boot_waits_for_the_address_and_then_delivers() {
+    // Given a lookup that is answered one second after the point where the boot would go on
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = board.clock.millis() + bootMs + SECOND_MS;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the lines are delivered once the address is known, with little delay and before the lock session
+    TEST_ASSERT_EQUAL(1, board.logDelivery.attemptTimes.size());
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(board.logDelivery.addressKnownAt, board.logDelivery.attemptTimes[0]);
+    TEST_ASSERT_LESS_THAN_UINT32(board.logDelivery.addressKnownAt + 200, board.logDelivery.attemptTimes[0]);
+    TEST_ASSERT_FALSE(board.radio.on);
+}
+
+void test_the_boot_waits_at_most_2_seconds_for_the_address() {
+    // Given a lookup that is never answered
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    board.board.armWatchdog();
+    const uint32_t start = board.clock.millis();
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it waited 2 seconds with the watchdog fed, delivered nothing, and starts the lock session
+    TEST_ASSERT_EQUAL(bootMs + 2000, board.clock.millis() - start);
+    TEST_ASSERT_LESS_THAN_UINT32(SECOND_MS, board.board.longestUnfedMs());
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+    board.bridge.loop();
+    TEST_ASSERT_TRUE(board.radio.on);
+}
+
+void test_the_boot_does_not_wait_when_a_command_is_already_there() {
+    // Given a lookup that is never answered, and a lock command that arrived while the bridge connected
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    board.mqtt.incoming.push_back("3");
+    const uint32_t start = board.clock.millis();
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then there is no wait and no delivery
+    TEST_ASSERT_EQUAL(bootMs, board.clock.millis() - start);
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+
+    // And the command runs first
+    board.runUntil([&] { return !board.publishedOn("/state").empty(); });
+    TEST_ASSERT_EQUAL_STRING("locked", board.publishedOn("/state").at(0).c_str());
+}
+
+void test_a_command_that_arrives_during_the_wait_ends_it() {
+    // Given a lookup that is never answered, and a command that arrives half a second into the wait
+    const uint32_t bootMs = bootMsWithoutLookup();
+    BridgeOnFakeBoard board;
+    board.logDelivery.addressKnownAt = UINT32_MAX;
+    const uint32_t start = board.clock.millis();
+    board.alsoWhileWaiting = [&] {
+        if (board.mqtt.incoming.empty() && board.clock.millis() - start >= bootMs + 500)
+            board.mqtt.incoming.push_back("1");
+    };
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then the wait ended with it
+    TEST_ASSERT_LESS_THAN_UINT32(bootMs + 700, board.clock.millis() - start);
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+}
+
+void test_a_failed_tls_handshake_is_logged_with_its_code_and_text() {
+    TEST_ASSERT_EQUAL_STRING("level=warning area=MQTT event=connect_failed reason=network_or_tls_failure rc=-2 "
+                             "tls_error=-29184 cause=\"SSL - An invalid SSL record was received\"",
+                             brokerFailureLine(-2, {-29184, "SSL - An invalid SSL record was received"}).c_str());
+}
+
+void test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it() {
+    TEST_ASSERT_EQUAL_STRING("level=warning area=MQTT event=connect_failed reason=network_or_tls_failure rc=-2 "
+                             "tls_error=-76 cause=\"UNKNOWN ERROR CODE (004C)\"",
+                             brokerFailureLine(-2, {-76, "UNKNOWN ERROR CODE (004C)"}).c_str());
+}
+
+void test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged() {
+    // Given
+    struct {
+        int state;
+        int code;
+    } cases[] = {
+        {-2, -1},     // the connection was not opened at all
+        {-2, 0},      // no TLS
+        {-2, 54},     // left from the last successful connect
+        {-4, -29184}, // the broker did not answer, the handshake had worked
+    };
+    for (const auto &other : cases) {
+        // When the connect fails and the library holds this code
+        const std::string line = brokerFailureLine(other.state, {other.code, "some text"});
+
+        // Then the line ends with the state code
+        const std::string end = " rc=" + std::to_string(other.state);
+        TEST_ASSERT_EQUAL_STRING(end.c_str(), line.substr(line.size() - end.size()).c_str());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -1180,5 +1495,22 @@ int main() {
     RUN_TEST(test_a_status_session_can_be_followed_at_info);
     RUN_TEST(test_no_log_line_at_any_level_shows_a_key);
     RUN_TEST(test_the_key_check_notices_a_key);
+    RUN_TEST(test_the_boot_lines_are_delivered_before_the_first_lock_session);
+    RUN_TEST(test_an_idle_bridge_delivers_at_most_once_per_second);
+    RUN_TEST(test_no_delivery_during_a_lock_session_or_before_its_result_is_published);
+    RUN_TEST(test_no_delivery_between_two_waiting_commands);
+    RUN_TEST(test_no_delivery_while_a_command_waits_unread_in_the_connection);
+    RUN_TEST(test_the_boot_delivers_nothing_while_a_command_waits_unread);
+    RUN_TEST(test_lines_are_delivered_while_the_broker_is_unreachable);
+    RUN_TEST(test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits);
+    RUN_TEST(test_the_watchdog_is_fed_right_before_and_after_a_delivery);
+    RUN_TEST(test_the_server_can_be_looked_up_as_soon_as_wifi_has_joined);
+    RUN_TEST(test_the_boot_waits_for_the_address_and_then_delivers);
+    RUN_TEST(test_the_boot_waits_at_most_2_seconds_for_the_address);
+    RUN_TEST(test_the_boot_does_not_wait_when_a_command_is_already_there);
+    RUN_TEST(test_a_command_that_arrives_during_the_wait_ends_it);
+    RUN_TEST(test_a_failed_tls_handshake_is_logged_with_its_code_and_text);
+    RUN_TEST(test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it);
+    RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
     return UNITY_END();
 }

@@ -20,7 +20,7 @@ struct BridgeConfig {
 class Bridge {
 public:
     Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, BleRadio &bleRadio,
-           Board &board, Clock &clock, eQ3 &keyble);
+           Board &board, Clock &clock, eQ3 &keyble, LogDelivery &logDelivery);
 
     void begin();
     void loop();
@@ -39,6 +39,10 @@ private:
     void enqueueCommand(char command);
     void startNextCommand();
     void finishCommandWhenAnswered();
+    bool commandMayWait();
+    bool waitForLogServerAddress();
+    void deliverLogWhenIdle();
+    void deliverLogIfNoCommandWaits();
     bool waitForBleLinkToClose();
     void restartWhenBleStackIsUnusable();
     void allLedsOff();
@@ -52,6 +56,7 @@ private:
     Board &board;
     Clock &clock;
     eQ3 &keyble;
+    LogDelivery &logDelivery;
 
     // Commands received but not yet run, oldest first. Each runs in its own BLE session.
     std::deque<char> pendingCommands;
@@ -65,6 +70,7 @@ private:
     // A BLE link stayed open, so the BLE stack cannot be used again before the next boot.
     bool bleStackUnusable = false;
     uint32_t starttime = 0;
+    uint32_t lastIdleDeliveryAt = 0;
     int status = 0;
     // What the lock reported when the last command finished; publishState publishes it.
     LockReport finishedReport;
