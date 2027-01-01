@@ -194,7 +194,7 @@ void test_command_clears_the_command_topic_before_it_runs() {
     board.bridge.onMqttMessage("1");
     board.bridge.loop();
 
-    // Then the command topic is reset first, so a reboot does not repeat it
+    // Then the command topic is reset first, so other clients see that the command was taken
     TEST_ASSERT_EQUAL_STRING((TOPIC + "/command").c_str(), board.mqtt.published.at(0).first.c_str());
     TEST_ASSERT_EQUAL_STRING("0", board.mqtt.published.at(0).second.c_str());
 }
@@ -1799,19 +1799,22 @@ void test_a_command_that_the_broker_kept_while_the_bridge_was_away_is_ignored_an
 }
 
 void test_a_command_that_the_broker_kept_does_not_run_at_boot() {
-    // Given a broker that keeps an "open"
-    BridgeOnFakeBoard board;
-    LogCapture log;
-    board.mqtt.retained = "4";
+    // "status" and "pair" do not move the lock, but would also run again after every session
+    for (const char *kept : {"4", "1", "6"}) {
+        // Given a broker that keeps a command
+        BridgeOnFakeBoard board;
+        LogCapture log;
+        board.mqtt.retained = kept;
 
-    // When the bridge boots
-    board.bridge.begin();
-    board.runUntil([] { return false; }, 60 * SECOND_MS);
+        // When the bridge boots
+        board.bridge.begin();
+        board.runUntil([] { return false; }, 60 * SECOND_MS);
 
-    // Then only the status request of the boot runs
-    TEST_ASSERT_EQUAL(1, log.count("event=session_started"));
-    TEST_ASSERT_EQUAL(1, log.count("event=session_started command=status"));
-    TEST_ASSERT_EQUAL_STRING("", board.mqtt.retained.c_str());
+        // Then only the status request of the boot runs, and the broker no longer has the command
+        TEST_ASSERT_EQUAL_MESSAGE(1, log.count("event=session_started"), kept);
+        TEST_ASSERT_EQUAL_MESSAGE(1, log.count("event=session_started command=status"), kept);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("", board.mqtt.retained.c_str(), kept);
+    }
 }
 
 void test_a_kept_command_that_cannot_be_cleared_still_never_runs() {
