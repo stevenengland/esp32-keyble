@@ -85,6 +85,21 @@ uint32_t bootMsWithoutLookup() {
     board.bridge.begin();
     return board.clock.millis() - start;
 }
+
+// Boots a bridge whose first connect to the broker fails this way and returns the line about it.
+std::string brokerFailureLine(int state, const TlsError &tlsError) {
+    LogCapture log;
+    BridgeOnFakeBoard board;
+    board.mqtt.connectFailures = 1;
+    board.mqtt.failureState = state;
+    board.mqtt.tlsError = tlsError;
+    board.bridge.begin();
+    TEST_ASSERT_EQUAL(1, log.count("event=connect_failed"));
+    for (const LogCapture::Entry &entry : log.entries)
+        if (entry.line.find("event=connect_failed") != std::string::npos)
+            return entry.line;
+    return "";
+}
 } // namespace
 
 void setUp() {
@@ -1355,6 +1370,39 @@ void test_a_command_that_arrives_during_the_wait_ends_it() {
     TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
 }
 
+void test_a_failed_tls_handshake_is_logged_with_its_code_and_text() {
+    TEST_ASSERT_EQUAL_STRING("level=warning area=MQTT event=connect_failed reason=network_or_tls_failure rc=-2 "
+                             "tls_error=-29184 cause=\"SSL - An invalid SSL record was received\"",
+                             brokerFailureLine(-2, {-29184, "SSL - An invalid SSL record was received"}).c_str());
+}
+
+void test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it() {
+    TEST_ASSERT_EQUAL_STRING("level=warning area=MQTT event=connect_failed reason=network_or_tls_failure rc=-2 "
+                             "tls_error=-76 cause=\"UNKNOWN ERROR CODE (004C)\"",
+                             brokerFailureLine(-2, {-76, "UNKNOWN ERROR CODE (004C)"}).c_str());
+}
+
+void test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged() {
+    // Given
+    struct {
+        int state;
+        int code;
+    } cases[] = {
+        {-2, -1},     // the connection was not opened at all
+        {-2, 0},      // no TLS
+        {-2, 54},     // left from the last successful connect
+        {-4, -29184}, // the broker did not answer, the handshake had worked
+    };
+    for (const auto &other : cases) {
+        // When the connect fails and the library holds this code
+        const std::string line = brokerFailureLine(other.state, {other.code, "some text"});
+
+        // Then the line ends with the state code
+        const std::string end = " rc=" + std::to_string(other.state);
+        TEST_ASSERT_EQUAL_STRING(end.c_str(), line.substr(line.size() - end.size()).c_str());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -1424,5 +1472,8 @@ int main() {
     RUN_TEST(test_the_boot_waits_at_most_2_seconds_for_the_address);
     RUN_TEST(test_the_boot_does_not_wait_when_a_command_is_already_there);
     RUN_TEST(test_a_command_that_arrives_during_the_wait_ends_it);
+    RUN_TEST(test_a_failed_tls_handshake_is_logged_with_its_code_and_text);
+    RUN_TEST(test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it);
+    RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
     return UNITY_END();
 }

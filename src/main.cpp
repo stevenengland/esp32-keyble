@@ -59,6 +59,7 @@ public:
   }
   bool connected() override { return client.connected(); }
   int state() override { return client.state(); }
+  TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
   void loop() override { client.loop(); }
@@ -144,6 +145,17 @@ WiFiClient wifiClient;
 #endif
 
 PubSubClient mqttClient(wifiClient);
+
+TlsError ArduinoMqtt::lastTlsError()
+{
+#ifdef SECURE_MQTT_CON
+  char text[128] = "";
+  const int code = wifiClient.lastError(text, sizeof(text));
+  return {code, text};
+#else
+  return {0, ""};
+#endif
+}
 
 ArduinoClock arduinoClock;
 ArduinoWifi arduinoWifi;

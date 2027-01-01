@@ -17,12 +17,19 @@ public:
     virtual std::string localIp() = 0;
 };
 
+// What the TLS library kept of the last connect(). Code 0: nothing.
+struct TlsError {
+    int code;
+    std::string text;
+};
+
 class MqttConnection {
 public:
     virtual ~MqttConnection() = default;
     virtual bool connect() = 0;
     virtual bool connected() = 0;
     virtual int state() = 0; // PubSubClient connection state code
+    virtual TlsError lastTlsError() = 0;
     // False when the connection did not take the request.
     virtual bool subscribe(const std::string &topic) = 0;
     virtual bool publish(const std::string &topic, const std::string &message) = 0;

@@ -76,6 +76,7 @@ public:
     int dropWifiAfterAttempts = -1; // WiFi goes away once this many attempts were made; -1 = never
     bool refusesPublish = false;
     bool refusesSubscribe = false;
+    TlsError tlsError{0, ""};
     std::deque<std::string> incoming; // messages on the command topic that were not read yet
     std::function<void(const std::string &)> onMessage;
 
@@ -103,6 +104,7 @@ public:
     }
 
     int state() override { return session ? 0 : failureState; }
+    TlsError lastTlsError() override { return tlsError; }
     bool subscribe(const std::string &topic) override {
         subscriptions.push_back(topic);
         return !refusesSubscribe;

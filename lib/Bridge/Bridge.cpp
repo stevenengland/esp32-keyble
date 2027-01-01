@@ -68,6 +68,17 @@ const char *mqttFailureReason(int state) {
     }
 }
 
+// The TLS code belongs to this attempt only after a network or TLS failure (state -2), and
+// only when negative; -1 means the connection was not opened. The code is logged with its
+// text, which says nothing for network errors.
+void logBrokerFailure(int state, const TlsError &tls) {
+    if (state == -2 && tls.code < 0 && tls.code != -1)
+        Log::warning("MQTT", "connect_failed",
+                     {{"reason", mqttFailureReason(state)}, {"rc", state}, {"tls_error", tls.code}, {"cause", tls.text}});
+    else
+        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
+}
+
 // The name of a command, or nullptr for any other character.
 const char *commandName(char command) {
     switch (command) {
@@ -267,8 +278,7 @@ bool Bridge::setupMqtt() {
             return true;
         }
 
-        int state = mqtt.state();
-        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
+        logBrokerFailure(mqtt.state(), mqtt.lastTlsError());
         if (!failedBefore) {
             failedBefore = true;
             firstFailureAt = clock.millis();
