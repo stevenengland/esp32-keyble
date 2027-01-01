@@ -39,6 +39,7 @@ private:
     void enqueueCommand(char command);
     void startNextCommand();
     void finishCommandWhenAnswered();
+    void readArrivedCommands();
     bool commandMayWait();
     bool waitForLogServerAddress();
     void deliverLogWhenIdle();
@@ -63,8 +64,6 @@ private:
     bool wifiActive = false;
     bool statusUpdated = false;
     bool waitForAnswer = false;
-    // WiFi was off for a lock session, so the next reconnect is expected.
-    bool reconnectAfterSession = false;
     // The queued toggle's lock state was unknown, so a status session was run in front of it.
     bool toggleAskedForStatus = false;
     // A BLE link stayed open, so the BLE stack cannot be used again before the next boot.

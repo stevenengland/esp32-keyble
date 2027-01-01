@@ -61,7 +61,8 @@ private:
     int checks = 0;
 };
 
-// MQTT session over FakeWifi: it drops when WiFi goes away.
+// MQTT session over FakeWifi: it drops when WiFi goes away. What was not read by then is lost, as with
+// a clean session and QoS 0.
 class FakeMqtt : public MqttConnection {
 public:
     FakeMqtt(FakeWifi &wifi, Clock &clock) : wifi(wifi), clock(clock) {}
@@ -82,9 +83,16 @@ public:
     std::function<void(const std::string &)> onMessage;
 
     // The broker connection is lost while WiFi stays up.
-    void dropSession() { session = false; }
+    void dropSession() {
+        if (!session)
+            return;
+        session = false;
+        incoming.clear();
+        unreadAcknowledgements = 0;
+    }
 
     bool connect() override {
+        connected(); // notices a session that is gone
         connectAttempts++;
         attemptTimes.push_back(clock.millis());
         if (connectAttempts == dropWifiAfterAttempts)
@@ -100,7 +108,7 @@ public:
 
     bool connected() override {
         if (!wifi.isConnected() || wifi.drops != sessionWifiDrops)
-            session = false;
+            dropSession();
         return session;
     }
 

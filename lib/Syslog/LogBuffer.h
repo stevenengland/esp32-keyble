@@ -29,7 +29,8 @@ public:
     static const size_t MAX_LINE_BYTES = 512; // the rest is cut off
     // What to do with the lines in the block: drop them all, or keep what passes the checks.
     enum class OldLines { Drop, Keep };
-    // The sends of one batch that were not confirmed. Only stored here, so that they are kept with the lines.
+    // The sends of one batch that were not confirmed. The caller counts them; they are stored here, so that
+    // they are kept with the lines. confirm() and discard() clear them, in one change with the lines.
     struct Tries {
         uint32_t lastSeq; // of the batch; 0: none
         uint32_t count;
@@ -55,6 +56,10 @@ public:
     void discard(uint32_t lastSeq);
     Tries tries();
     void setTries(Tries tries);
+    // True from a failed delivery until one works. The caller sets it; it is stored here, so that an
+    // outage that began before a restart is known after it.
+    bool isFailing();
+    void setFailing(bool isFailing);
 
 private:
     struct Header;
@@ -68,6 +73,7 @@ private:
         uint32_t nextSeq;
         uint32_t nextToDeliver;
         Tries tries;
+        uint32_t isFailing;     // 0 or 1
         uint32_t number;        // counts the commits; the copy with the higher one is newer
         uint32_t checksum;      // over all fields before it
     };

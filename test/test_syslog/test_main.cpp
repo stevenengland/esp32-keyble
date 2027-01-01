@@ -134,20 +134,41 @@ struct ClosingReceiver {
     int dataReads;    // how often it sends something before it closes
     bool closes;
     int resetAfterMs; // after the close
+    uint32_t leftMs;  // of the attempt, when the close arrives
 
+    bool closesFirst = false; // before the bridge has closed its side
+    bool bridgeClosed = false;
     FakeClock clock{};
     uint32_t closedAt = clock.millis();
 
+    bool closeSendingSide() {
+        bridgeClosed = true;
+        return true;
+    }
+
     bool waitToRead() { return dataReads > 0 || closes; }
-    void holdBack() { clock.advance(50); }
+    uint32_t timeLeftMs() {
+        const uint32_t spent = clock.millis() - closedAt;
+        return spent < leftMs ? leftMs - spent : 0;
+    }
+    void pause(uint32_t ms) { clock.advance(ms); }
 
     Received receive() {
+        if (!bridgeClosed && !closesFirst)
+            return Received::Nothing;
         if (dataReads > 0) {
             dataReads--;
             return Received::Data;
         }
         const bool reset = resetAfterMs != NEVER && clock.millis() - closedAt >= static_cast<uint32_t>(resetAfterMs);
         return reset ? Received::Failure : Received::EndOfStream;
+    }
+
+    // What the bridge makes of it.
+    bool confirms() {
+        return closesWithoutReset([&] { return closeSendingSide(); }, [&] { return waitToRead(); },
+                                  [&] { return timeLeftMs(); }, [&](uint32_t ms) { pause(ms); },
+                                  [&] { return receive(); });
     }
 };
 } // namespace
@@ -472,6 +493,7 @@ void test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason(
         {Behavior::RefusesConnection, "reason=connect_failed"},
         {Behavior::NeverAnswers, "reason=connect_failed"},
         {Behavior::BreaksDuringWrite, "reason=write_failed"},
+        {Behavior::ClosesFirst, "reason=not_confirmed"},
         {Behavior::NeverCloses, "reason=not_confirmed"},
     };
     for (const auto &expected : cases) {
@@ -517,6 +539,26 @@ void test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_w
     TEST_ASSERT_EQUAL(0, lines.at(0).find("level=warning area=Log event=lines_dropped count=1 "));
     TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
     TEST_ASSERT_TRUE(contains(lines.at(2), "n=2 "));
+}
+
+void test_a_receiver_that_always_closes_too_early_does_not_block_newer_lines() {
+    // Given a receiver that takes the whole batch and closes before the bridge has closed its side
+    SyslogOnFakeNetwork net;
+    net.receiver.behavior = Behavior::ClosesFirst;
+    net.logLines(1, 1);
+    for (int attempt = 1; attempt <= 3; attempt++)
+        net.deliverAfter(60 * SECOND_MS);
+
+    // When a newer line is logged and the next attempt runs
+    net.logLines(2, 2);
+    net.deliverAfter(60 * SECOND_MS);
+
+    // Then the line was written three times, and the fourth batch reports it and has the newer one
+    TEST_ASSERT_EQUAL(4, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[0].c_str(), net.receiver.batches[2].c_str());
+    const std::vector<std::string> lines = net.receiver.linesOf(3);
+    TEST_ASSERT_EQUAL(1, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_TRUE(contains(lines.back(), " n=2 "));
 }
 
 void test_attempts_that_never_wrote_the_batch_do_not_count_as_tries() {
@@ -617,26 +659,43 @@ void test_a_whole_attempt_takes_at_most_2_seconds() {
 }
 
 void test_a_close_counts_only_without_a_reset_right_behind_it() {
-    // Given receivers that close at once, send something first, or never close
+    // Given receivers that close at once, close at the end of the attempt, send something first, or never close
     struct {
         int dataReads;
         bool closes;
         int resetAfterMs;
+        uint32_t leftMs;
         bool counts;
-    } cases[] = {{0, true, ClosingReceiver::NEVER, true},
-                 {2, true, ClosingReceiver::NEVER, true},
-                 {0, true, 0, false},
-                 {0, true, 20, false},
-                 {0, false, ClosingReceiver::NEVER, false}};
+    } cases[] = {{0, true, ClosingReceiver::NEVER, 1000, true},
+                 {2, true, ClosingReceiver::NEVER, 1000, true},
+                 {0, true, 0, 1000, false},
+                 {0, true, 20, 1000, false},
+                 {0, true, ClosingReceiver::NEVER, 50, true},
+                 {0, true, 10, 5, false}, // the reset would come after the end of the attempt
+                 {0, false, ClosingReceiver::NEVER, 1000, false}};
     for (const auto &expected : cases) {
-        ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs};
+        ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs, expected.leftMs};
 
         // When the bridge waits for the close
-        const bool counts = closesWithoutReset([&] { return receiver.waitToRead(); }, [&] { receiver.holdBack(); },
-                                               [&] { return receiver.receive(); });
+        const bool counts = receiver.confirms();
 
-        // Then only a close without a reset is a confirmation
+        // Then only a close without a reset is a confirmation, and the attempt does not get longer
         TEST_ASSERT_EQUAL_MESSAGE(expected.counts, counts, std::to_string(expected.resetAfterMs).c_str());
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(expected.leftMs, receiver.clock.millis() - receiver.closedAt);
+    }
+}
+
+void test_a_receiver_that_closed_before_the_bridge_did_confirms_nothing() {
+    // Given receivers that closed, or reset the connection, while the bridge still had its side open
+    for (const int resetAfterMs : {-1, 0}) { // never, at once
+        ClosingReceiver receiver{0, true, resetAfterMs, 1000};
+        receiver.closesFirst = true;
+
+        // When the bridge looks for a confirmation
+        const bool counts = receiver.confirms();
+
+        // Then there is none
+        TEST_ASSERT_FALSE(counts);
     }
 }
 
@@ -781,6 +840,27 @@ void test_an_unknown_name_is_a_failed_attempt() {
     TEST_ASSERT_EQUAL(1, net.lookup.started.size());
     net.deliverAfter(5 * SECOND_MS);
     TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+}
+
+void test_a_lookup_that_cannot_be_started_is_a_failed_attempt() {
+    // Given a network that does not take the lookup
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.lookup.refusesStart = true;
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+
+    // When a delivery is due
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+    net.syslog.deliver();
+
+    // Then that is a failure, and after 5 seconds the lookup is started again and its answer used
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_failed"));
+    net.lookup.refusesStart = false;
+    net.deliverAfter(5 * SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+    net.lookup.answerWith(FOUND_ADDRESS);
+    net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), " n=1 "));
 }
 
 void test_time_without_wifi_does_not_count_against_a_lookup() {
@@ -1090,6 +1170,29 @@ void test_memory_without_a_valid_state_is_an_empty_start() {
     }
 }
 
+void test_memory_of_the_first_buffer_layout_is_an_empty_start() {
+    // Given the valid state of a firmware with layout 1: no line waits, and the next number is 50
+    std::array<uint32_t, 10> state = {1, 0, 0, 50, 50, 50, 0, 0, 1, 2166136261u};
+    const uint8_t *bytes = reinterpret_cast<const uint8_t *>(state.data());
+    for (size_t i = 0; i < 9 * sizeof(uint32_t); i++)
+        state[9] = (state[9] ^ bytes[i]) * 16777619u; // its checksum
+    Memory left;
+    left.fill(0);
+    std::copy_n(bytes, sizeof(state), left.begin() + sizeof(state)); // the second copy
+
+    for (int copies = 1; copies <= 2; copies++) {
+        // When the new firmware starts and logs a line
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.logLines(7, 7);
+        net.syslog.deliver();
+
+        // Then that line has number 1, and nothing is reported as lost
+        TEST_ASSERT_EQUAL(1, net.receiver.linesOf(0).size());
+        TEST_ASSERT_EQUAL(1, seqOf(net.receiver.linesOf(0).at(0)));
+        std::copy_n(bytes, sizeof(state), left.begin());
+    }
+}
+
 void test_no_damage_stops_the_start_or_lets_a_changed_line_through() {
     // Given a full buffer, and random changes that are the same in every run
     const Memory intact = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 40); }, SMALL_BUFFER_BYTES);
@@ -1149,6 +1252,78 @@ void test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart() {
     TEST_ASSERT_EQUAL(1, droppedCountOf(lines.at(0)));
     TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
     TEST_ASSERT_TRUE(contains(lines.at(2), " n=3 "));
+}
+
+void test_an_outage_that_ends_after_a_restart_is_reported_as_restored_once() {
+    // Given a server that could not be reached before two restarts
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+    left = SyslogOnFakeNetwork(left, LogBuffer::OldLines::Keep).memory;
+
+    // When it works again after the restarts, and goes on working
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+    net.logLines(2, 2);
+    net.deliverAfter(SECOND_MS);
+
+    // Then the receiver has the failure, one recovery, and no more
+    const std::vector<std::string> first = net.receiver.linesOf(0);
+    TEST_ASSERT_TRUE(contains(first.at(1), "event=delivery_failed reason=connect_failed"));
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(1).at(0), "event=delivery_restored"));
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_"));
+
+    // And the next start knows that the outage is over
+    SyslogOnFakeNetwork next(net.memory, LogBuffer::OldLines::Keep);
+    next.logLines(3, 3);
+    next.syslog.deliver();
+    TEST_ASSERT_EQUAL(0, next.serialLinesWith("event=delivery_"));
+}
+
+void test_an_outage_that_goes_on_after_a_restart_is_not_reported_again() {
+    // Given a server that cannot be reached, over three starts
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+    for (int start = 1; start <= 2; start++) {
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.receiver.behavior = Behavior::RefusesConnection;
+
+        // When an attempt fails again
+        net.syslog.deliver();
+        TEST_ASSERT_EQUAL(1, net.receiver.attemptTimes.size());
+
+        // Then that is no news
+        TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_failed"));
+        left = net.memory;
+    }
+}
+
+void test_after_a_power_on_an_outage_is_reported_anew() {
+    // Given a server that could not be reached before the power was cut
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+
+    // When it works after the power-on, and when it does not
+    SyslogOnFakeNetwork working(left, LogBuffer::OldLines::Drop);
+    working.logLines(2, 2);
+    working.syslog.deliver();
+    TEST_ASSERT_EQUAL(0, working.serialLinesWith("event=delivery_"));
+
+    SyslogOnFakeNetwork failing(left, LogBuffer::OldLines::Drop);
+    failing.receiver.behavior = Behavior::RefusesConnection;
+    failing.logLines(2, 2);
+    failing.syslog.deliver();
+
+    // Then the first has nothing to report, and the second has a new failure
+    TEST_ASSERT_EQUAL(1, failing.serialLinesWith("event=delivery_failed"));
 }
 
 void test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped() {
@@ -1214,11 +1389,13 @@ int main() {
     RUN_TEST(test_a_working_server_is_not_mentioned_in_the_log);
     RUN_TEST(test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason);
     RUN_TEST(test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_with_a_warning);
+    RUN_TEST(test_a_receiver_that_always_closes_too_early_does_not_block_newer_lines);
     RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_as_tries);
     RUN_TEST(test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted);
     RUN_TEST(test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success);
     RUN_TEST(test_a_whole_attempt_takes_at_most_2_seconds);
     RUN_TEST(test_a_close_counts_only_without_a_reset_right_behind_it);
+    RUN_TEST(test_a_receiver_that_closed_before_the_bridge_did_confirms_nothing);
     RUN_TEST(test_an_ip_address_needs_no_lookup);
     RUN_TEST(test_text_that_is_no_ip_address_is_looked_up_as_a_name);
     RUN_TEST(test_a_name_is_looked_up_without_waiting_and_its_address_is_used);
@@ -1226,6 +1403,7 @@ int main() {
     RUN_TEST(test_no_answer_after_5_seconds_is_a_failed_attempt_and_a_late_answer_is_used);
     RUN_TEST(test_only_one_lookup_runs_at_a_time);
     RUN_TEST(test_an_unknown_name_is_a_failed_attempt);
+    RUN_TEST(test_a_lookup_that_cannot_be_started_is_a_failed_attempt);
     RUN_TEST(test_time_without_wifi_does_not_count_against_a_lookup);
     RUN_TEST(test_a_lookup_that_failed_without_wifi_starts_again_with_the_join);
     RUN_TEST(test_a_delivery_starts_the_lookup_when_the_join_was_not_noticed);
@@ -1245,8 +1423,12 @@ int main() {
     RUN_TEST(test_a_damaged_line_is_dropped_with_the_older_ones_and_the_newer_ones_arrive);
     RUN_TEST(test_a_damaged_record_header_costs_lines_but_never_a_wrong_one_or_a_number);
     RUN_TEST(test_memory_without_a_valid_state_is_an_empty_start);
+    RUN_TEST(test_memory_of_the_first_buffer_layout_is_an_empty_start);
     RUN_TEST(test_no_damage_stops_the_start_or_lets_a_changed_line_through);
     RUN_TEST(test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart);
+    RUN_TEST(test_an_outage_that_ends_after_a_restart_is_reported_as_restored_once);
+    RUN_TEST(test_an_outage_that_goes_on_after_a_restart_is_not_reported_again);
+    RUN_TEST(test_after_a_power_on_an_outage_is_reported_anew);
     RUN_TEST(test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped);
     RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_over_restarts_either);
     return UNITY_END();

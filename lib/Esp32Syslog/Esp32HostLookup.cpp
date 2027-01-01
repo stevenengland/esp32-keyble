@@ -6,7 +6,8 @@
 void Esp32HostLookup::start(const std::string &hostName) {
     name = hostName;
     result = Result::Pending;
-    if (tcpip_callback_with_block(&Esp32HostLookup::ask, this, 1) != ERR_OK)
+    // 0: when the queue of the network task is full, this fails at once. With 1 it would wait without a limit.
+    if (tcpip_callback_with_block(&Esp32HostLookup::ask, this, 0) != ERR_OK)
         result = Result::Failed;
 }
 

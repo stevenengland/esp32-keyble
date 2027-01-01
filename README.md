@@ -124,17 +124,18 @@ started, shows the true spacing. A line from before a restart carries the
   counts as one of the three.
 - `event=delivery_failed` says that the server became unreachable, and
   `event=delivery_restored` that it is reachable again. Only these changes are
-  logged. The bridge tries again after 5 seconds, then less often, about once a
-  minute at the end.
+  logged, also when the bridge restarts in between: an outage that goes on is not
+  reported again, except after a power-on. The bridge tries again after 5 seconds,
+  then less often, about once a minute at the end.
 - While the server does not answer, a command can take up to 2 seconds longer.
 
 | `reason` of `delivery_failed` | Meaning |
 |---|---|
-| `lookup_failed` | The lookup gave no address: the name is unknown, or no name server is set or answers. |
+| `lookup_failed` | The lookup gave no address: the name is unknown, no name server is set or answers, or the network stack was too busy to take it. |
 | `lookup_timeout` | The name server did not answer within 5 seconds. |
 | `connect_failed` | No TCP connection to the server and port. |
 | `write_failed` | The connection broke before everything was sent. |
-| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time. The receiver or the network path can be the cause. |
+| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time, or closed it too early. The receiver or the network path can be the cause. |
 
 #### Following a session in Loki
 
@@ -151,13 +152,16 @@ The lines of one session sort by `seq`. Put your own labels in front:
 First look at the log over USB.
 
 - With `event=delivery_failed`, go by its reason.
-- Without it, check that the build has a `SYSLOG_HOST`. If it has one, the
-  receiver took the bytes, which does not mean that it kept the lines. Check
-  that it
+- Without it, switch the power off and on first: after another restart the bridge
+  does not repeat the failure of an outage that goes on. If it is still missing,
+  check that the build has a `SYSLOG_HOST`. If it has one, the receiver took the
+  bytes, which does not mean that it kept the lines. Check that it
   - allows the bridge as a sender,
   - expects plain TCP on that port, not UDP or TLS,
   - expects RFC 5424 with octet counting, not lines ended by a newline,
   - has no rate limit that silently drops the burst after a lock session.
+
+## Setup
 
 Step by step setup:
 

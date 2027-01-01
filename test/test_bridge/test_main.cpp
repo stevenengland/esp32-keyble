@@ -1279,6 +1279,74 @@ void test_the_boot_delivers_nothing_while_a_command_waits_unread() {
     TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
 }
 
+void test_commands_that_arrive_during_the_boot_delivery_run_before_the_status_request() {
+    // Given an unlocked lock, a slow log server, and an owner who sends "lock" and "unlock" meanwhile
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.logDelivery.attemptMs = 2000;
+    board.logDelivery.onDeliver = [&] {
+        if (board.logDelivery.attemptTimes.size() == 1)
+            board.mqtt.incoming = {"3", "2"};
+    };
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then both were read before WiFi goes off
+    TEST_ASSERT_TRUE(board.mqtt.incoming.empty());
+    TEST_ASSERT_EQUAL(0, board.wifi.drops);
+
+    // And each ran once, in order, and the status request of the boot came last
+    LogCapture log;
+    board.runUntil([&] { return board.publishedOn("/state").size() == 3; });
+    board.runUntil([] { return false; }, 10 * SECOND_MS);
+    const std::vector<std::string> expected = {"locked", "unlocked", "unlocked"};
+    TEST_ASSERT_TRUE(expected == board.publishedOn("/state"));
+    TEST_ASSERT_EQUAL(1, log.count("event=session_started command=lock"));
+    TEST_ASSERT_EQUAL(1, log.count("event=session_started command=unlock"));
+    TEST_ASSERT_EQUAL(1, log.count("event=session_started command=status"));
+}
+
+void test_a_status_request_during_the_boot_delivery_is_merged_with_the_one_of_the_boot() {
+    // Given an owner who asks for the status while the boot lines are sent
+    BridgeOnFakeBoard board;
+    board.logDelivery.onDeliver = [&] {
+        if (board.logDelivery.attemptTimes.size() == 1)
+            board.mqtt.incoming.push_back("1");
+    };
+
+    // When the bridge has booted
+    board.bridge.begin();
+    TEST_ASSERT_TRUE(board.mqtt.incoming.empty());
+    board.runUntil([] { return false; }, 60 * SECOND_MS);
+
+    // Then one session answered both
+    TEST_ASSERT_EQUAL(1, board.publishedOn("/state").size());
+}
+
+void test_all_commands_that_arrive_during_an_idle_delivery_run_in_order() {
+    // Given an idle bridge with a slow log server, and an owner who sends two commands during a delivery
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    board.runUntil([&] { return board.published("/task", "waiting"); });
+    board.mqtt.published.clear();
+    board.logDelivery.attemptMs = 2000;
+    bool sent = false;
+    board.logDelivery.onDeliver = [&] {
+        if (!sent)
+            board.mqtt.incoming = {"3", "2"};
+        sent = true;
+    };
+
+    // When the bridge goes on
+    board.runUntil([&] { return board.publishedOn("/state").size() == 2; });
+
+    // Then both ran
+    const std::vector<std::string> expected = {"locked", "unlocked"};
+    TEST_ASSERT_TRUE(expected == board.publishedOn("/state"));
+}
+
 void test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits() {
     // Given an idle bridge that gets a command, and then the broker is lost for three attempts
     BridgeOnFakeBoard board;
@@ -1501,6 +1569,9 @@ int main() {
     RUN_TEST(test_no_delivery_between_two_waiting_commands);
     RUN_TEST(test_no_delivery_while_a_command_waits_unread_in_the_connection);
     RUN_TEST(test_the_boot_delivers_nothing_while_a_command_waits_unread);
+    RUN_TEST(test_commands_that_arrive_during_the_boot_delivery_run_before_the_status_request);
+    RUN_TEST(test_a_status_request_during_the_boot_delivery_is_merged_with_the_one_of_the_boot);
+    RUN_TEST(test_all_commands_that_arrive_during_an_idle_delivery_run_in_order);
     RUN_TEST(test_lines_are_delivered_while_the_broker_is_unreachable);
     RUN_TEST(test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits);
     RUN_TEST(test_the_watchdog_is_fed_right_before_and_after_a_delivery);

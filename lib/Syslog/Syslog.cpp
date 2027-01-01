@@ -10,7 +10,6 @@ const uint32_t FIRST_RETRY_DELAY_MS = 5000;
 const uint32_t LONGEST_RETRY_DELAY_MS = 60000;
 const int FACILITY_LOCAL0 = 16;
 const uint32_t MAX_UNCONFIRMED_TRIES = 3;
-const char *const NOT_CONFIRMED = "not_confirmed"; // the batch was written, but no close came
 const LogBuffer::Tries NO_TRIES = {0, 0};
 
 // RFC 5424 severity; trace is never sent.
@@ -94,25 +93,24 @@ void Syslog::deliver() {
         return;
     // A batch that was sent again and again is given up; the next one reports its lines as dropped.
     const LogBuffer::Tries kept = buffer.tries();
-    if (kept.count >= MAX_UNCONFIRMED_TRIES) {
+    if (kept.count >= MAX_UNCONFIRMED_TRIES)
         buffer.discard(kept.lastSeq);
-        buffer.setTries(NO_TRIES);
-    }
     const Batch batch = nextBatch();
     if (batch.messages.empty() || !findAddress())
         return;
     // Counted before the attempt, so that one that a crash interrupts counts too.
     const LogBuffer::Tries before = buffer.tries();
     buffer.setTries({batch.lastSeq, before.count + 1});
-    const char *reason = send(batch);
-    if (reason) {
-        if (reason != NOT_CONFIRMED)
+    const Outcome outcome = send(batch);
+    if (outcome != Outcome::Confirmed) {
+        if (outcome != Outcome::NotConfirmed)
             buffer.setTries(before); // the batch was not written
-        failed(reason);
+        failed(outcome == Outcome::ConnectFailed ? "connect_failed"
+               : outcome == Outcome::WriteFailed ? "write_failed"
+                                                 : "not_confirmed");
         return;
     }
     buffer.confirm(batch.lastSeq);
-    buffer.setTries(NO_TRIES);
     succeeded();
 }
 
@@ -177,18 +175,18 @@ void Syslog::failed(const char *reason) {
     retryDelayMs = retryDelayMs == 0 ? FIRST_RETRY_DELAY_MS : std::min(2 * retryDelayMs, LONGEST_RETRY_DELAY_MS);
     failedAt = clock.millis();
     addressIsKnown = hostIsAddress; // a name is looked up again
-    // Only the change is logged, or the failures would fill the buffer.
-    if (isFailing)
+    // Only the change is logged, or the failures would fill the buffer. An outage can be older than this start.
+    if (buffer.isFailing())
         return;
-    isFailing = true;
+    buffer.setFailing(true);
     Log::warning("Log", "delivery_failed", {{"reason", reason}});
 }
 
 void Syslog::succeeded() {
     retryDelayMs = 0;
-    if (!isFailing)
+    if (!buffer.isFailing())
         return;
-    isFailing = false;
+    buffer.setFailing(false);
     Log::info("Log", "delivery_restored");
 }
 
@@ -234,19 +232,19 @@ std::string Syslog::frame(Log::Level level, const std::string &text, uint64_t up
     return Log::decimal(message.size()) + " " + message;
 }
 
-const char *Syslog::send(const Batch &batch) {
+Syslog::Outcome Syslog::send(const Batch &batch) {
     const uint32_t startedAt = clock.millis();
     const auto timeLeft = [&]() -> uint32_t {
         const uint32_t spent = clock.millis() - startedAt;
         return spent < ATTEMPT_TIMEOUT_MS ? ATTEMPT_TIMEOUT_MS - spent : 0;
     };
-    const char *reason = nullptr;
+    Outcome outcome = Outcome::Confirmed;
     if (!connection.open(address, config.port, OPEN_TIMEOUT_MS))
-        reason = "connect_failed";
+        outcome = Outcome::ConnectFailed;
     else if (!connection.write(batch.messages, timeLeft()))
-        reason = "write_failed";
+        outcome = Outcome::WriteFailed;
     else if (!connection.waitForReceiverToClose(timeLeft()))
-        reason = NOT_CONFIRMED;
+        outcome = Outcome::NotConfirmed;
     connection.close();
-    return reason;
+    return outcome;
 }

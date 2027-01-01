@@ -18,6 +18,7 @@
 #include <esp_attr.h>
 #include "Esp32HostLookup.h"
 #include "Esp32SyslogConnection.h"
+#include "Mutex.h"
 #include "Syslog.h"
 #endif
 
@@ -208,7 +209,11 @@ void sendLogToSyslog()
   syslogClient = new Syslog({SYSLOG_HOST, SYSLOG_PORT, SyslogSettings::level(SYSLOG_LEVEL), SYSLOG_APP_NAME, syslogDeviceName()},
                             syslogMemory, sizeof(syslogMemory), oldLines,
                             arduinoClock, syslogConnection, hostLookup);
+  // Several tasks log. Under one lock the lines get their numbers in the order of the serial port. It
+  // covers only these two local calls: neither logs, and the delivery runs outside of it.
+  static Mutex sinkMutex;
   Log::setSink([](Log::Level level, const std::string &line) {
+    MutexLock lock(sinkMutex, UINT32_MAX);
     Log::writeToConsole(level, line);
     syslogClient->append(level, line);
   });
