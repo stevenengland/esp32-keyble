@@ -62,7 +62,7 @@ private:
 };
 
 // MQTT session over FakeWifi: it drops when WiFi goes away. What was not read by then is lost, as with
-// a clean session and QoS 0.
+// a clean session and QoS 0. The broker sends the bridge its own messages on the command topic back.
 class FakeMqtt : public MqttConnection {
 public:
     FakeMqtt(FakeWifi &wifi, Clock &clock) : wifi(wifi), clock(clock) {}
@@ -81,12 +81,22 @@ public:
     std::deque<std::string> incoming; // messages on the command topic that were not read yet
     int unreadAcknowledgements = 0; // the broker answers every subscription before it sends messages
     std::function<void(const std::string &)> onMessage;
+    std::string retained; // what the broker keeps for the command topic and sends after every subscription
+
+    // Another client sends a command. Without a session the broker has nobody to pass it on to.
+    void receive(const std::string &message, bool retain = false) {
+        if (retain)
+            retained = message;
+        if (connected())
+            incoming.push_back(message);
+    }
 
     // The broker connection is lost while WiFi stays up.
     void dropSession() {
         if (!session)
             return;
         session = false;
+        subscribedTopic.clear();
         incoming.clear();
         unreadAcknowledgements = 0;
     }
@@ -116,15 +126,22 @@ public:
     TlsError lastTlsError() override { return tlsError; }
     bool subscribe(const std::string &topic) override {
         subscriptions.push_back(topic);
-        if (!refusesSubscribe)
-            unreadAcknowledgements++;
-        return !refusesSubscribe;
+        if (refusesSubscribe)
+            return false;
+        unreadAcknowledgements++;
+        subscribedTopic = topic;
+        if (!retained.empty())
+            incoming.push_back(retained);
+        return true;
     }
 
     bool publish(const std::string &topic, const std::string &message) override {
         if (!connected() || refusesPublish)
             return false;
         published.emplace_back(topic, message);
+        // Sent without the retain flag, as on the board: what the broker keeps stays as it is.
+        if (topic == subscribedTopic)
+            incoming.push_back(message);
         return true;
     }
 
@@ -154,6 +171,7 @@ private:
     FakeWifi &wifi;
     Clock &clock;
     bool session = false;
+    std::string subscribedTopic;
     int sessionWifiDrops = 0;
 };
 
@@ -162,6 +180,7 @@ public:
     explicit FakeBleRadio(Clock &clock) : clock(clock) {}
 
     bool on = false;
+    uint32_t powerOnMs = 0; // how long the radio takes to start
     int linkChecksUntilClosed = 0; // how many checks report the link up; -1 = it never closes
     int linkChecks = 0;
     uint32_t firstLinkCheckAt = 0; // clock reading of the first and the last check of this session
@@ -170,6 +189,8 @@ public:
     uint32_t poweredOffAt = 0;
 
     void powerOn() override {
+        if (powerOnMs > 0)
+            clock.delay(powerOnMs);
         on = true;
         linkChecks = 0;
     }

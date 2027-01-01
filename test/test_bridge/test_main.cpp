@@ -1506,6 +1506,227 @@ void test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged() {
     }
 }
 
+// An idle bridge that is given a command; further ones arrive while it prepares the session, when WiFi
+// is still on. Each wait of the bridge in that time is one step.
+struct SessionStart {
+    static const int STEPS = 4; // the reset, the radio, "working", the last wait before WiFi goes off
+
+    BridgeOnFakeBoard board;
+    LogCapture log;
+    uint32_t wifiOffAfterMs = 0;
+
+    explicit SessionStart(uint8_t lockStatus = FakeSmartLock::STATUS_UNLOCKED) {
+        board.lock.lockStatus = lockStatus;
+        board.radio.powerOnMs = 400;
+        board.bridge.begin();
+        board.runUntil([&] { return board.published("/task", "waiting"); });
+        forgetThePast();
+    }
+
+    void forgetThePast() {
+        board.mqtt.published.clear();
+        log.entries.clear();
+    }
+
+    // Starts the session for a command that has arrived, and calls arrive() in the given step, counted from 1.
+    void run(int step, std::function<void()> arrive) {
+        int steps = 0;
+        board.alsoWhileWaiting = [this, &steps, step, arrive] {
+            if (board.wifi.enabled && ++steps == step)
+                arrive();
+        };
+        const uint32_t start = board.clock.millis();
+        board.bridge.loop();
+        wifiOffAfterMs = board.clock.millis() - start;
+        board.alsoWhileWaiting = nullptr;
+        TEST_ASSERT_FALSE(board.wifi.enabled);
+        TEST_ASSERT_EQUAL(STEPS, steps);
+    }
+
+    // Lets everything run that the bridge still has to do.
+    void finish() {
+        board.runUntil([] { return false; }, 120 * SECOND_MS);
+    }
+
+    // The commands of all sessions so far, oldest first, separated by spaces.
+    std::string sessions() {
+        const std::string marker = "event=session_started command=";
+        std::string commands;
+        for (const LogCapture::Entry &entry : log.entries) {
+            const size_t at = entry.line.find(marker);
+            if (at != std::string::npos)
+                commands += (commands.empty() ? "" : " ") + entry.line.substr(at + marker.size());
+        }
+        return commands;
+    }
+};
+
+void test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once() {
+    for (int step = 1; step <= SessionStart::STEPS; step++) {
+        // Given an idle bridge that starts a status session
+        SessionStart start;
+
+        // When "lock" arrives in one of the steps before WiFi goes off
+        start.board.mqtt.receive("1");
+        start.run(step, [&] { start.board.mqtt.receive("3"); });
+        start.finish();
+
+        // Then it runs once, after the status request
+        TEST_ASSERT_EQUAL_STRING("status lock", start.sessions().c_str());
+        TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
+    }
+}
+
+void test_all_commands_that_arrive_before_wifi_goes_off_run_in_order() {
+    // Given an idle bridge that starts a status session
+    SessionStart start;
+
+    // When 15 commands arrive in the last step before WiFi goes off
+    std::string expected = "status";
+    start.board.mqtt.receive("1");
+    start.run(SessionStart::STEPS, [&] {
+        for (int i = 0; i < 15; i++) {
+            start.board.mqtt.receive(i % 2 == 0 ? "3" : "2");
+            expected += i % 2 == 0 ? " lock" : " unlock";
+        }
+    });
+    start.board.runUntil([&] { return start.board.publishedOn("/state").size() == 16; }, 1000 * SECOND_MS);
+
+    // Then all of them run, in the order they arrived
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), start.sessions().c_str());
+}
+
+void test_a_repeated_open_before_wifi_goes_off_opens_the_door_once() {
+    for (int step = 1; step <= SessionStart::STEPS; step++) {
+        // Given an idle bridge that prepares the session for "open"
+        SessionStart start;
+
+        // When the same command arrives again before the session has begun
+        start.board.mqtt.receive("4");
+        start.run(step, [&] { start.board.mqtt.receive("4"); });
+        start.finish();
+
+        // Then the door is opened once, not a second time after the session
+        TEST_ASSERT_EQUAL_STRING("open", start.sessions().c_str());
+    }
+}
+
+void test_a_second_toggle_before_wifi_goes_off_cancels_the_first() {
+    // Given an idle bridge that prepares the session for "toggle" on an unlocked lock
+    SessionStart start;
+
+    // When a second toggle arrives before WiFi goes off
+    start.board.mqtt.receive("5");
+    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("5"); });
+    start.finish();
+
+    // Then both run and the lock is unlocked again
+    TEST_ASSERT_EQUAL_STRING("toggle toggle", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, start.board.lock.lockStatus);
+}
+
+void test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status() {
+    // Given a bridge that lost track of the state of a locked lock
+    SessionStart start;
+    bootWithUnknownLockState(start.board); // boots once more, with the lock out of range
+    start.board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    start.forgetThePast();
+
+    // When "toggle" arrives, and "lock" while the status session for it is prepared
+    start.board.mqtt.receive("5");
+    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("3"); });
+    start.finish();
+
+    // Then the toggle directly follows its status request, and "lock" comes last
+    TEST_ASSERT_EQUAL_STRING("status toggle lock", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
+}
+
+void test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing() {
+    // Given an idle bridge
+    SessionStart start;
+
+    // When a status session runs and nothing else arrives
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // Then the "0" it sent came back and was read, and WiFi went off after the LED, radio and last waits only
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_reset_seen"));
+    TEST_ASSERT_EQUAL_UINT32(300 + 400 + 300 + 200, start.wifiOffAfterMs);
+
+    // And it starts no session
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+}
+
+void test_the_watchdog_is_fed_right_before_the_last_read() {
+    // Given an idle bridge. A packet that stalls can hold up a read for 15 seconds.
+    SessionStart start;
+    uint32_t unfedMs = UINT32_MAX;
+
+    // When a command is read right before WiFi goes off
+    start.board.mqtt.receive("1");
+    start.run(SessionStart::STEPS, [&] {
+        start.board.mqtt.receive("3");
+        start.board.mqtt.onMessage = [&](const std::string &) { unfedMs = start.board.board.unfedMs(); };
+    });
+
+    // Then the watchdog has its full period for it
+    TEST_ASSERT_EQUAL_UINT32(0, unfedMs);
+}
+
+void test_a_command_sent_while_wifi_is_off_does_not_run_later() {
+    // Given a bridge in a status session
+    SessionStart start;
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // When "open" is sent without the retain flag
+    start.board.mqtt.receive("4");
+    start.finish();
+
+    // Then it never runs
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+}
+
+// The bridge's reset does not clear a retained command on the broker, so it comes again with every
+// subscription. Reading later must not add a run to that.
+void test_a_retained_command_runs_once_per_subscription_whenever_it_was_sent() {
+    const int WHILE_WIFI_IS_OFF = SessionStart::STEPS + 1;
+    for (int step = 0; step <= WHILE_WIFI_IS_OFF; step++) {
+        // Given an idle bridge that starts a status session
+        SessionStart start;
+        const size_t subscriptionsBefore = start.board.mqtt.subscriptions.size();
+
+        // When a retained "open" is sent right behind the status request, in a step before WiFi goes off, or after it
+        const auto sendRetained = [&] { start.board.mqtt.receive("4", true); };
+        start.board.mqtt.receive("1");
+        if (step == 0)
+            sendRetained();
+        start.run(step, sendRetained);
+        if (step == WHILE_WIFI_IS_OFF)
+            sendRetained();
+
+        // Then each of the next two subscriptions leads to one session, and none comes on top
+        start.board.runUntil([&] { return start.board.mqtt.subscriptions.size() == subscriptionsBefore + 3; });
+        TEST_ASSERT_EQUAL_STRING("status open open", start.sessions().c_str());
+    }
+}
+
+void test_a_retained_command_that_is_cleared_in_time_runs_once() {
+    // Given an idle bridge that starts a status session, and a retained "open" sent before WiFi goes off
+    SessionStart start;
+    start.board.mqtt.receive("1");
+    start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("4", true); });
+
+    // When its sender clears it on the broker before the bridge is back
+    start.board.mqtt.retained.clear();
+    start.finish();
+
+    // Then it runs once
+    TEST_ASSERT_EQUAL_STRING("status open", start.sessions().c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -1583,5 +1804,15 @@ int main() {
     RUN_TEST(test_a_failed_tls_handshake_is_logged_with_its_code_and_text);
     RUN_TEST(test_a_tls_code_without_a_text_is_logged_as_the_library_reports_it);
     RUN_TEST(test_a_value_that_is_no_tls_error_of_this_attempt_is_not_logged);
+    RUN_TEST(test_a_command_that_arrives_at_any_moment_before_wifi_goes_off_runs_once);
+    RUN_TEST(test_all_commands_that_arrive_before_wifi_goes_off_run_in_order);
+    RUN_TEST(test_a_repeated_open_before_wifi_goes_off_opens_the_door_once);
+    RUN_TEST(test_a_second_toggle_before_wifi_goes_off_cancels_the_first);
+    RUN_TEST(test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status);
+    RUN_TEST(test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing);
+    RUN_TEST(test_the_watchdog_is_fed_right_before_the_last_read);
+    RUN_TEST(test_a_command_sent_while_wifi_is_off_does_not_run_later);
+    RUN_TEST(test_a_retained_command_runs_once_per_subscription_whenever_it_was_sent);
+    RUN_TEST(test_a_retained_command_that_is_cleared_in_time_runs_once);
     return UNITY_END();
 }
