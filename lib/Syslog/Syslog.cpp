@@ -9,8 +9,9 @@ const uint32_t LOOKUP_TIMEOUT_MS = 5000;  // a silent name server is reported on
 const uint32_t FIRST_RETRY_DELAY_MS = 5000;
 const uint32_t LONGEST_RETRY_DELAY_MS = 60000;
 const int FACILITY_LOCAL0 = 16;
-const int MAX_UNCONFIRMED_TRIES = 3;
+const uint32_t MAX_UNCONFIRMED_TRIES = 3;
 const char *const NOT_CONFIRMED = "not_confirmed"; // the batch was written, but no close came
+const LogBuffer::Tries NO_TRIES = {0, 0};
 
 // RFC 5424 severity; trace is never sent.
 int severityOf(Log::Level level) {
@@ -91,33 +92,28 @@ void Syslog::deliver() {
     buffer.followClock();
     if (!isDue())
         return;
+    // A batch that was sent again and again is given up; the next one reports its lines as dropped.
+    const LogBuffer::Tries kept = buffer.tries();
+    if (kept.count >= MAX_UNCONFIRMED_TRIES) {
+        buffer.discard(kept.lastSeq);
+        buffer.setTries(NO_TRIES);
+    }
     const Batch batch = nextBatch();
     if (batch.messages.empty() || !findAddress())
         return;
+    // Counted before the attempt, so that one that a crash interrupts counts too.
+    const LogBuffer::Tries before = buffer.tries();
+    buffer.setTries({batch.lastSeq, before.count + 1});
     const char *reason = send(batch);
-    if (reason == NOT_CONFIRMED)
-        countTry(batch.lastSeq);
     if (reason) {
+        if (reason != NOT_CONFIRMED)
+            buffer.setTries(before); // the batch was not written
         failed(reason);
         return;
     }
     buffer.confirm(batch.lastSeq);
-    forgetTries();
+    buffer.setTries(NO_TRIES);
     succeeded();
-}
-
-// A batch that was written again and again is given up; the next one reports its lines as dropped.
-void Syslog::countTry(uint32_t lastSeq) {
-    unconfirmedLastSeq = lastSeq;
-    if (++unconfirmedTries < MAX_UNCONFIRMED_TRIES)
-        return;
-    buffer.discard(lastSeq);
-    forgetTries();
-}
-
-void Syslog::forgetTries() {
-    unconfirmedLastSeq = 0;
-    unconfirmedTries = 0;
 }
 
 // True when the server's address is known, else the lookup goes on.
@@ -200,15 +196,18 @@ Syslog::Batch Syslog::nextBatch() {
     Batch batch = {std::string(), 0};
     LogBuffer::Line line;
     const uint32_t expected = buffer.nextToDeliver();
+    LogBuffer::Tries tries = buffer.tries();
     for (uint32_t seq = expected; buffer.read(seq, line); seq = line.seq + 1) {
         const bool isFirst = batch.messages.empty();
         // Lines evicted since the last read end the batch: the gap has to be seen.
         if (!isFirst && line.seq != seq)
             break;
         // An unconfirmed batch is repeated as it was, unless none of its lines is left.
-        if (isFirst && line.seq > unconfirmedLastSeq)
-            forgetTries();
-        if (unconfirmedLastSeq != 0 && line.seq > unconfirmedLastSeq)
+        if (isFirst && tries.lastSeq != 0 && line.seq > tries.lastSeq) {
+            tries = NO_TRIES;
+            buffer.setTries(tries);
+        }
+        if (tries.lastSeq != 0 && line.seq > tries.lastSeq)
             break;
         std::string message = frame(line.level, line.text, line.uptimeMs, line.seq);
         // The warning stands in the place of the last lost line. At level error it is not sent.

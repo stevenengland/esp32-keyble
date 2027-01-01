@@ -27,6 +27,11 @@ public:
     static const size_t MAX_LINE_BYTES = 512; // the rest is cut off
     // What to do with the lines in the block: drop them all, or keep what passes the checks.
     enum class OldLines { Drop, Keep };
+    // The sends of one batch that were not confirmed. Only stored here, so that they are kept with the lines.
+    struct Tries {
+        uint32_t lastSeq; // of the batch; 0: none
+        uint32_t count;
+    };
 
     // The block must be aligned to 8 bytes. All state that is kept is in it, without pointers.
     LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines);
@@ -46,6 +51,8 @@ public:
     void confirm(uint32_t lastSeq);
     // The lines up to this number are given up. They become lost lines.
     void discard(uint32_t lastSeq);
+    Tries tries();
+    void setTries(Tries tries);
 
 private:
     struct Header;
@@ -58,6 +65,7 @@ private:
         uint32_t oldestSeq;     // equal to nextSeq when there is no record
         uint32_t nextSeq;
         uint32_t nextToDeliver;
+        Tries tries;
         uint32_t number;        // counts the commits; the copy with the higher one is newer
         uint32_t checksum;      // over all fields before it
     };

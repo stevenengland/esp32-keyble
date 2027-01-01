@@ -1121,6 +1121,79 @@ void test_no_damage_stops_the_start_or_lets_a_changed_line_through() {
     }
 }
 
+void test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart() {
+    // Given a line that was written once without confirmation before a restart
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::NeverCloses;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+
+    // When the next start logs a line, writes the batch twice more without confirmation, and then one is confirmed
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.receiver.behavior = Behavior::NeverCloses;
+    net.logLines(3, 3);
+    net.syslog.deliver();
+    net.deliverAfter(5 * SECOND_MS);
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(10 * SECOND_MS);
+
+    // Then both tries had only the old line
+    TEST_ASSERT_EQUAL(3, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(1, net.receiver.linesOf(0).size());
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), " n=1 "));
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[0].c_str(), net.receiver.batches[1].c_str());
+
+    // And after three tries in total it is dropped, and the newer lines arrive
+    const std::vector<std::string> lines = net.receiver.linesOf(2);
+    TEST_ASSERT_EQUAL(1, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
+    TEST_ASSERT_TRUE(contains(lines.at(2), " n=3 "));
+}
+
+void test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped() {
+    // Given two lines, and three starts that each log a line and crash while the two lines are written
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 2); });
+    for (int start = 1; start <= 3; start++) {
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.receiver.duringWrite = [&] {
+            net.logLines(10 + start, 10 + start);
+            left = net.memory;
+        };
+        net.syslog.deliver();
+        TEST_ASSERT_EQUAL(2, net.receiver.linesOf(0).size());
+    }
+
+    // When the bridge starts a fourth time
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+
+    // Then the two lines are not sent again but reported, and the lines of the three starts arrive
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(4, lines.size());
+    TEST_ASSERT_EQUAL(2, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_TRUE(contains(lines.at(1), " n=11 "));
+    TEST_ASSERT_TRUE(contains(lines.at(3), " n=13 "));
+}
+
+void test_attempts_that_never_wrote_the_batch_do_not_count_over_restarts_either() {
+    // Given a line, and four starts that cannot reach the server
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 1); });
+    for (int start = 1; start <= 4; start++) {
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.receiver.behavior = start % 2 == 0 ? Behavior::BreaksDuringWrite : Behavior::RefusesConnection;
+        net.syslog.deliver();
+        left = net.memory;
+    }
+
+    // When the server works again after the next start
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+
+    // Then the line is still there
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), " n=1 "));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -1173,5 +1246,8 @@ int main() {
     RUN_TEST(test_a_damaged_record_header_costs_lines_but_never_a_wrong_one_or_a_number);
     RUN_TEST(test_memory_without_a_valid_state_is_an_empty_start);
     RUN_TEST(test_no_damage_stops_the_start_or_lets_a_changed_line_through);
+    RUN_TEST(test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart);
+    RUN_TEST(test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped);
+    RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_over_restarts_either);
     return UNITY_END();
 }

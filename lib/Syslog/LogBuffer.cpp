@@ -55,7 +55,7 @@ LogBuffer::LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines)
     }
     // Or an old copy with a higher number would win at the next start.
     memset(memory, 0, COPIES * sizeof(State));
-    state = State{STATE_VERSION, 0, 0, 1, 1, 1, 0, 0};
+    state = State{STATE_VERSION, 0, 0, 1, 1, 1, {0, 0}, 0, 0};
     commit();
 }
 
@@ -213,5 +213,16 @@ void LogBuffer::confirm(uint32_t lastSeq) {
 void LogBuffer::discard(uint32_t lastSeq) {
     MutexLock lock(mutex, UINT32_MAX);
     removeUpTo(lastSeq);
+    commit();
+}
+
+LogBuffer::Tries LogBuffer::tries() {
+    MutexLock lock(mutex, UINT32_MAX);
+    return state.tries;
+}
+
+void LogBuffer::setTries(Tries tries) {
+    MutexLock lock(mutex, UINT32_MAX);
+    state.tries = tries;
     commit();
 }
