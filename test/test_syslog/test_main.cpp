@@ -1170,6 +1170,29 @@ void test_memory_without_a_valid_state_is_an_empty_start() {
     }
 }
 
+void test_memory_of_the_first_buffer_layout_is_an_empty_start() {
+    // Given the valid state of a firmware with layout 1: no line waits, and the next number is 50
+    std::array<uint32_t, 10> state = {1, 0, 0, 50, 50, 50, 0, 0, 1, 2166136261u};
+    const uint8_t *bytes = reinterpret_cast<const uint8_t *>(state.data());
+    for (size_t i = 0; i < 9 * sizeof(uint32_t); i++)
+        state[9] = (state[9] ^ bytes[i]) * 16777619u; // its checksum
+    Memory left;
+    left.fill(0);
+    std::copy_n(bytes, sizeof(state), left.begin() + sizeof(state)); // the second copy
+
+    for (int copies = 1; copies <= 2; copies++) {
+        // When the new firmware starts and logs a line
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.logLines(7, 7);
+        net.syslog.deliver();
+
+        // Then that line has number 1, and nothing is reported as lost
+        TEST_ASSERT_EQUAL(1, net.receiver.linesOf(0).size());
+        TEST_ASSERT_EQUAL(1, seqOf(net.receiver.linesOf(0).at(0)));
+        std::copy_n(bytes, sizeof(state), left.begin());
+    }
+}
+
 void test_no_damage_stops_the_start_or_lets_a_changed_line_through() {
     // Given a full buffer, and random changes that are the same in every run
     const Memory intact = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 40); }, SMALL_BUFFER_BYTES);
@@ -1229,6 +1252,78 @@ void test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart() {
     TEST_ASSERT_EQUAL(1, droppedCountOf(lines.at(0)));
     TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
     TEST_ASSERT_TRUE(contains(lines.at(2), " n=3 "));
+}
+
+void test_an_outage_that_ends_after_a_restart_is_reported_as_restored_once() {
+    // Given a server that could not be reached before two restarts
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+    left = SyslogOnFakeNetwork(left, LogBuffer::OldLines::Keep).memory;
+
+    // When it works again after the restarts, and goes on working
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+    net.logLines(2, 2);
+    net.deliverAfter(SECOND_MS);
+
+    // Then the receiver has the failure, one recovery, and no more
+    const std::vector<std::string> first = net.receiver.linesOf(0);
+    TEST_ASSERT_TRUE(contains(first.at(1), "event=delivery_failed reason=connect_failed"));
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(1).at(0), "event=delivery_restored"));
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_"));
+
+    // And the next start knows that the outage is over
+    SyslogOnFakeNetwork next(net.memory, LogBuffer::OldLines::Keep);
+    next.logLines(3, 3);
+    next.syslog.deliver();
+    TEST_ASSERT_EQUAL(0, next.serialLinesWith("event=delivery_"));
+}
+
+void test_an_outage_that_goes_on_after_a_restart_is_not_reported_again() {
+    // Given a server that cannot be reached, over three starts
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+    for (int start = 1; start <= 2; start++) {
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.receiver.behavior = Behavior::RefusesConnection;
+
+        // When an attempt fails again
+        net.syslog.deliver();
+        TEST_ASSERT_EQUAL(1, net.receiver.attemptTimes.size());
+
+        // Then that is no news
+        TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_failed"));
+        left = net.memory;
+    }
+}
+
+void test_after_a_power_on_an_outage_is_reported_anew() {
+    // Given a server that could not be reached before the power was cut
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.receiver.behavior = Behavior::RefusesConnection;
+        net.logLines(1, 1);
+        net.syslog.deliver();
+    });
+
+    // When it works after the power-on, and when it does not
+    SyslogOnFakeNetwork working(left, LogBuffer::OldLines::Drop);
+    working.logLines(2, 2);
+    working.syslog.deliver();
+    TEST_ASSERT_EQUAL(0, working.serialLinesWith("event=delivery_"));
+
+    SyslogOnFakeNetwork failing(left, LogBuffer::OldLines::Drop);
+    failing.receiver.behavior = Behavior::RefusesConnection;
+    failing.logLines(2, 2);
+    failing.syslog.deliver();
+
+    // Then the first has nothing to report, and the second has a new failure
+    TEST_ASSERT_EQUAL(1, failing.serialLinesWith("event=delivery_failed"));
 }
 
 void test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped() {
@@ -1328,8 +1423,12 @@ int main() {
     RUN_TEST(test_a_damaged_line_is_dropped_with_the_older_ones_and_the_newer_ones_arrive);
     RUN_TEST(test_a_damaged_record_header_costs_lines_but_never_a_wrong_one_or_a_number);
     RUN_TEST(test_memory_without_a_valid_state_is_an_empty_start);
+    RUN_TEST(test_memory_of_the_first_buffer_layout_is_an_empty_start);
     RUN_TEST(test_no_damage_stops_the_start_or_lets_a_changed_line_through);
     RUN_TEST(test_the_tries_of_an_unconfirmed_batch_go_on_after_a_restart);
+    RUN_TEST(test_an_outage_that_ends_after_a_restart_is_reported_as_restored_once);
+    RUN_TEST(test_an_outage_that_goes_on_after_a_restart_is_not_reported_again);
+    RUN_TEST(test_after_a_power_on_an_outage_is_reported_anew);
     RUN_TEST(test_a_batch_whose_sending_crashes_the_bridge_three_times_is_dropped);
     RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_over_restarts_either);
     return UNITY_END();

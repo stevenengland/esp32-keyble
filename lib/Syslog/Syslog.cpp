@@ -175,18 +175,18 @@ void Syslog::failed(const char *reason) {
     retryDelayMs = retryDelayMs == 0 ? FIRST_RETRY_DELAY_MS : std::min(2 * retryDelayMs, LONGEST_RETRY_DELAY_MS);
     failedAt = clock.millis();
     addressIsKnown = hostIsAddress; // a name is looked up again
-    // Only the change is logged, or the failures would fill the buffer.
-    if (isFailing)
+    // Only the change is logged, or the failures would fill the buffer. An outage can be older than this start.
+    if (buffer.isFailing())
         return;
-    isFailing = true;
+    buffer.setFailing(true);
     Log::warning("Log", "delivery_failed", {{"reason", reason}});
 }
 
 void Syslog::succeeded() {
     retryDelayMs = 0;
-    if (!isFailing)
+    if (!buffer.isFailing())
         return;
-    isFailing = false;
+    buffer.setFailing(false);
     Log::info("Log", "delivery_restored");
 }
 

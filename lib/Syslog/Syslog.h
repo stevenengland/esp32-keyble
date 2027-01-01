@@ -75,7 +75,6 @@ private:
     bool awaitsAnswer = false; // the current attempt still waits for it
     uint32_t lookupStartedAt = 0;
 
-    bool isFailing = false;
     uint32_t retryDelayMs = 0; // 0: no failure to wait for
     uint32_t failedAt = 0;
 };

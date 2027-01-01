@@ -56,6 +56,10 @@ public:
     void discard(uint32_t lastSeq);
     Tries tries();
     void setTries(Tries tries);
+    // True from a failed delivery until one works. The caller sets it; it is stored here, so that an
+    // outage that began before a restart is known after it.
+    bool isFailing();
+    void setFailing(bool isFailing);
 
 private:
     struct Header;
@@ -69,6 +73,7 @@ private:
         uint32_t nextSeq;
         uint32_t nextToDeliver;
         Tries tries;
+        uint32_t isFailing;     // 0 or 1
         uint32_t number;        // counts the commits; the copy with the higher one is newer
         uint32_t checksum;      // over all fields before it
     };

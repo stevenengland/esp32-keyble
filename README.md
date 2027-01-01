@@ -124,8 +124,9 @@ started, shows the true spacing. A line from before a restart carries the
   counts as one of the three.
 - `event=delivery_failed` says that the server became unreachable, and
   `event=delivery_restored` that it is reachable again. Only these changes are
-  logged. The bridge tries again after 5 seconds, then less often, about once a
-  minute at the end.
+  logged, also when the bridge restarts in between: an outage that goes on is not
+  reported again, except after a power-on. The bridge tries again after 5 seconds,
+  then less often, about once a minute at the end.
 - While the server does not answer, a command can take up to 2 seconds longer.
 
 | `reason` of `delivery_failed` | Meaning |
@@ -151,9 +152,10 @@ The lines of one session sort by `seq`. Put your own labels in front:
 First look at the log over USB.
 
 - With `event=delivery_failed`, go by its reason.
-- Without it, check that the build has a `SYSLOG_HOST`. If it has one, the
-  receiver took the bytes, which does not mean that it kept the lines. Check
-  that it
+- Without it, switch the power off and on first: after another restart the bridge
+  does not repeat the failure of an outage that goes on. If it is still missing,
+  check that the build has a `SYSLOG_HOST`. If it has one, the receiver took the
+  bytes, which does not mean that it kept the lines. Check that it
   - allows the bridge as a sender,
   - expects plain TCP on that port, not UDP or TLS,
   - expects RFC 5424 with octet counting, not lines ended by a newline,

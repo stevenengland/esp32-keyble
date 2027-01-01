@@ -18,7 +18,7 @@ struct LogBuffer::Header {
 };
 
 namespace {
-const uint32_t STATE_VERSION = 1; // raise it when State or Header changes
+const uint32_t STATE_VERSION = 2; // raise it when State or Header changes
 
 const uint32_t FNV_START = 2166136261u;
 
@@ -55,7 +55,7 @@ LogBuffer::LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines)
     }
     // Or an old copy with a higher number would win at the next start.
     memset(copies, 0, COPIES * sizeof(State));
-    state = State{STATE_VERSION, 0, 0, 1, 1, 1, {0, 0}, 0, 0};
+    state = State{STATE_VERSION, 0, 0, 1, 1, 1, {0, 0}, 0, 0, 0};
     commit();
 }
 
@@ -226,5 +226,16 @@ LogBuffer::Tries LogBuffer::tries() {
 void LogBuffer::setTries(Tries tries) {
     MutexLock lock(mutex, UINT32_MAX);
     state.tries = tries;
+    commit();
+}
+
+bool LogBuffer::isFailing() {
+    MutexLock lock(mutex, UINT32_MAX);
+    return state.isFailing != 0;
+}
+
+void LogBuffer::setFailing(bool isFailing) {
+    MutexLock lock(mutex, UINT32_MAX);
+    state.isFailing = isFailing ? 1 : 0;
     commit();
 }
