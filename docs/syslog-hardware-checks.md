@@ -373,10 +373,65 @@ The other runs were repeated with the final code:
   another system does. A receiver that closes normally without having read is
   not something the bridge can see.
 
+## Restarts with the finished client
+
+The finished client, at commit `3a98dc6`, was checked on the board with the lock
+in range: it keeps unsent lines over a software restart, a crash and a watchdog
+reset.
+
+### How
+
+- The test firmware was a throwaway copy of the bridge as under "Delivery by the
+  finished client": MQTT messages ignored, the calls that open, unlock, lock and
+  toggle removed, and a receiver on the board itself, at `localhost`.
+- The firmware provoked the resets itself, with WiFi joined, nine in all, the
+  three kinds in turn: `ESP.restart()`, `abort()`, and a loop that only the task
+  watchdog ends. The serial adapter's reset started the run and provoked none of
+  the nine.
+- Before each reset the receiver counted as unreachable and three lines were
+  logged. With the line that reports the failed delivery, four lines were
+  waiting.
+- What the receiver got was compared with the serial output, and every line was
+  searched for the five credentials.
+
+### Results
+
+| Reset | Runs | Reason reported at the next start | Lines waiting, all runs | Arrived after the next start |
+|---|---|---|---|---|
+| Software restart | 3 | `software_restart` | 12 | 12 |
+| Crash | 3 | `crash` | 12 | 12 |
+| Task watchdog | 3 | `task_watchdog` | 12 | 12 |
+
+- After every reset the four waiting lines arrived first, in order, then the
+  start line with the reason. `seq` went on, and `uptime` started again.
+- Whole run: 206 lines at info and above on serial, 202 of them arrived, `seq` 1
+  to 202, none missing, none twice, same text and order as on serial. The other
+  4 were left waiting on purpose at the end.
+- Then a reset through the serial adapter, which the chip reports as power-on:
+  none of the 4 waiting lines arrived, and the first line was the start line with
+  `seq` 1. 16 lines, none missing.
+- All five credentials were searched and none was found, in at least 700 lines
+  over both runs.
+- A task with a 2 KB stack logged the longest line with at least 1056 bytes of
+  stack to spare.
+- Adding a line to the buffer took 23 µs on average and 133 µs at most, over the
+  51 lines of the last start. The most can include an interruption by another
+  task.
+
 ## Not measured
 
 - A real power cut.
-- A crash or a watchdog reset while WiFi is on.
+- A brownout, and the watchdogs other than the task watchdog.
+- A crash in the middle of writing a line into the buffer. Native tests build
+  the states it can leave.
+- That a power-on drops the old lines by rule: on the board a power-on also
+  destroys the memory. Native tests cover the buffer's side; that the firmware
+  asks for it is covered by review only.
+- A batch that stays unconfirmed over a restart. No batch was written without a
+  close in this check; native tests cover it.
+- The lowest free heap since the client keeps lines over restarts. The figures
+  under "Heap" were taken before.
+- Lines kept over a restart and then delivered to a receiver on another machine.
 - Delivery to a receiver that reads slowly.
 - A close with a reset behind it from a receiver on another machine.
 - A command that arrives over MQTT during a delivery: the board checks publish

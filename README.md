@@ -97,18 +97,31 @@ and build the firmware again. Every setting takes effect at build time.
 The bridge has no clock, so the receiver stamps the lines when they arrive.
 During a lock session WiFi is off, so the lines of a session arrive together
 afterwards and have nearly the same time. `uptime`, the seconds since the bridge
-started, shows the true spacing. `seq`, the number of the line, is the order.
+started, shows the true spacing. A line from before a restart carries the
+`uptime` of that earlier start. `seq`, the number of the line, is the order.
 
 #### What the numbers say
 
 - A gap in `seq` is a loss. `event=lines_dropped count=<n>` says how many lines
   are missing, and its own `seq` is the number of the last lost one. At level
   `error` only the gap shows.
-- A restart loses what was not sent yet, and `seq` and `uptime` start again.
+- After a software restart, a crash or a watchdog reset the bridge first sends
+  the lines it could not send before. `seq` goes on and `uptime` starts again.
+  `event=started reset_reason=<reason>` is the border between the old and the
+  new lines. It is a warning after a crash or a watchdog reset and an info line
+  after a software restart, so at level `warning` it is missing after a software
+  restart, and at level `error` always. `uptime` starting again shows the border
+  then.
+- The waiting lines are kept in RAM only. A power cut loses them, and `seq`
+  starts again at 1. The same happens when the board is flashed over its USB
+  serial adapter, when a new firmware has another buffer layout, and when the
+  memory was damaged as a whole. If only some lines were damaged, they and the
+  older ones are dropped and reported with `lines_dropped`.
 - A line can arrive twice with the same `seq` and `uptime`, when the receiver did
   not confirm it the first time; one lost packet can be enough for that. After
   three tries without confirmation the lines count as dropped, although the
-  receiver may have them.
+  receiver may have them. An attempt that a crash or a watchdog reset interrupts
+  counts as one of the three.
 - `event=delivery_failed` says that the server became unreachable, and
   `event=delivery_restored` that it is reachable again. Only these changes are
   logged. The bridge tries again after 5 seconds, then less often, about once a

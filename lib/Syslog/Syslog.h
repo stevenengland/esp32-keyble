@@ -27,8 +27,8 @@ struct SyslogConfig {
 class Syslog {
 public:
     // The memory must be aligned to 8 bytes and is used as long as the client lives.
-    Syslog(SyslogConfig config, void *memory, size_t memorySize, Clock &clock, SyslogConnection &connection,
-           HostLookup &lookup);
+    Syslog(SyslogConfig config, void *memory, size_t memorySize, LogBuffer::OldLines oldLines, Clock &clock,
+           SyslogConnection &connection, HostLookup &lookup);
 
     // From any task. Only copies the line: it never sends and never logs.
     void append(Log::Level level, const std::string &line);
@@ -57,8 +57,6 @@ private:
     Batch nextBatch();
     std::string frame(Log::Level level, const std::string &text, uint64_t uptimeMs, uint32_t seq) const;
     const char *send(const Batch &batch); // null when the receiver confirmed, else the reason
-    void countTry(uint32_t lastSeq);
-    void forgetTries();
     void failed(const char *reason);
     void succeeded();
 
@@ -78,8 +76,6 @@ private:
     bool isFailing = false;
     uint32_t retryDelayMs = 0; // 0: no failure to wait for
     uint32_t failedAt = 0;
-    uint32_t unconfirmedLastSeq = 0; // last line of a batch that was written but not confirmed; 0: none
-    int unconfirmedTries = 0;
 };
 
 // keyble- and the last three bytes of the board's MAC address.

@@ -15,6 +15,7 @@
 #include "Log.h"
 #include "SyslogSettings.h"
 #ifdef SYSLOG_HOST
+#include <esp_attr.h>
 #include "Esp32HostLookup.h"
 #include "Esp32SyslogConnection.h"
 #include "Syslog.h"
@@ -174,7 +175,8 @@ Esp32BleRadio bleRadio;
 Esp32Board board;
 
 #ifdef SYSLOG_HOST
-alignas(8) uint8_t syslogMemory[SYSLOG_BUFFER_BYTES];
+// Not cleared at startup, so that unsent lines survive a restart.
+alignas(8) __NOINIT_ATTR uint8_t syslogMemory[SYSLOG_BUFFER_BYTES];
 Esp32SyslogConnection syslogConnection;
 Esp32HostLookup hostLookup;
 Syslog *syslogClient;
@@ -201,8 +203,11 @@ std::string syslogDeviceName()
 
 void sendLogToSyslog()
 {
+  // Only a power-on is known to lose the memory. After any other reset the buffer checks what it finds.
+  const LogBuffer::OldLines oldLines = esp_reset_reason() == ESP_RST_POWERON ? LogBuffer::OldLines::Drop : LogBuffer::OldLines::Keep;
   syslogClient = new Syslog({SYSLOG_HOST, SYSLOG_PORT, SyslogSettings::level(SYSLOG_LEVEL), SYSLOG_APP_NAME, syslogDeviceName()},
-                            syslogMemory, sizeof(syslogMemory), arduinoClock, syslogConnection, hostLookup);
+                            syslogMemory, sizeof(syslogMemory), oldLines,
+                            arduinoClock, syslogConnection, hostLookup);
   Log::setSink([](Log::Level level, const std::string &line) {
     Log::writeToConsole(level, line);
     syslogClient->append(level, line);

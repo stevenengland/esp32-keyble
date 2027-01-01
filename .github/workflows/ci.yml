@@ -31,3 +31,11 @@ jobs:
         run: |
           cp include/secrets.h.template include/secrets.h
           pio run -e esp32dev -e esp32dev_syslog
+
+      # Unsent log lines survive a restart only in memory that is not cleared at startup.
+      - name: Check the memory for the log
+        run: |
+          objdump=~/.platformio/packages/toolchain-xtensa32/bin/xtensa-esp32-elf-objdump
+          $objdump -t .pio/build/esp32dev_syslog/firmware.elf | grep -E '\.noinit\s.*\bsyslogMemory$'
+          $objdump -t .pio/build/esp32dev/firmware.elf > symbols.txt
+          ! grep syslogMemory symbols.txt
