@@ -54,7 +54,7 @@ LogBuffer::LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines)
         return;
     }
     // Or an old copy with a higher number would win at the next start.
-    memset(memory, 0, COPIES * sizeof(State));
+    memset(copies, 0, COPIES * sizeof(State));
     state = State{STATE_VERSION, 0, 0, 1, 1, 1, {0, 0}, 0, 0};
     commit();
 }

@@ -203,12 +203,12 @@ Syslog::Batch Syslog::nextBatch() {
         if (!isFirst && line.seq != seq)
             break;
         // An unconfirmed batch is repeated as it was, unless none of its lines is left.
-        if (isFirst && tries.lastSeq != 0 && line.seq > tries.lastSeq) {
+        if (tries.lastSeq != 0 && line.seq > tries.lastSeq) {
+            if (!isFirst)
+                break;
             tries = NO_TRIES;
             buffer.setTries(tries);
         }
-        if (tries.lastSeq != 0 && line.seq > tries.lastSeq)
-            break;
         std::string message = frame(line.level, line.text, line.uptimeMs, line.seq);
         // The warning stands in the place of the last lost line. At level error it is not sent.
         if (isFirst && line.seq > expected && config.level >= Log::Level::Warning)
