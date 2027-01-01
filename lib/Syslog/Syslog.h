@@ -46,6 +46,8 @@ private:
         std::string messages;
         uint32_t lastSeq;
     };
+    // Of one attempt. NotConfirmed: the batch was written, but no close came.
+    enum class Outcome { Confirmed, ConnectFailed, WriteFailed, NotConfirmed };
 
     bool isDue();
     bool findAddress();
@@ -56,7 +58,7 @@ private:
     HostLookup::Result pollLookup();
     Batch nextBatch();
     std::string frame(Log::Level level, const std::string &text, uint64_t uptimeMs, uint32_t seq) const;
-    const char *send(const Batch &batch); // null when the receiver confirmed, else the reason
+    Outcome send(const Batch &batch);
     void failed(const char *reason);
     void succeeded();
 

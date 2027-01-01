@@ -207,12 +207,14 @@ void LogBuffer::confirm(uint32_t lastSeq) {
     MutexLock lock(mutex, UINT32_MAX);
     state.nextToDeliver = lastSeq + 1;
     removeUpTo(lastSeq);
+    state.tries = {0, 0};
     commit();
 }
 
 void LogBuffer::discard(uint32_t lastSeq) {
     MutexLock lock(mutex, UINT32_MAX);
     removeUpTo(lastSeq);
+    state.tries = {0, 0};
     commit();
 }
 
