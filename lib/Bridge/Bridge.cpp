@@ -37,7 +37,7 @@ const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 const uint32_t LOG_DELIVERY_INTERVAL_MS = 1000; // while idle
 const uint32_t LOG_ADDRESS_WAIT_MS = 2000;      // at boot, for the log server's address
 const uint32_t LOG_ADDRESS_CHECK_INTERVAL_MS = 100;
-const int MQTT_READS_PER_PASS = 10; // packets; bounds one pass under a busy command topic
+const int MQTT_READS_PER_PASS = 20; // packets; bounds one pass under a busy command topic
 
 // A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
@@ -398,7 +398,8 @@ void Bridge::loop() {
     }
     // One command per BLE session, and only once the previous result is published.
     if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated) {
-        readArrivedCommands(); // the session switches WiFi off
+        board.feedWatchdog(); // a packet that stalls can hold up each read for 15 s
+        readArrivedCommands(); // safe even if the connection ends before the last read
         startNextCommand();
     }
 
@@ -428,7 +429,6 @@ void Bridge::restartWhenBleStackIsUnusable() {
 
 void Bridge::startNextCommand() {
     char command = pendingCommands.front();
-    pendingCommands.pop_front();
 
     // A toggle needs to know the lock state. If it is not known, a status session runs first
     // and the toggle follows right after it. If the lock still does not tell (it is moving or
@@ -436,12 +436,12 @@ void Bridge::startNextCommand() {
     if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
         if (toggleAskedForStatus) {
             toggleAskedForStatus = false;
+            pendingCommands.pop_front();
             Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
             return;
         }
         Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
         toggleAskedForStatus = true;
-        pendingCommands.push_front(COMMAND_TOGGLE);
         command = COMMAND_STATUS;
     } else if (command == COMMAND_TOGGLE) {
         toggleAskedForStatus = false;
@@ -453,8 +453,15 @@ void Bridge::startNextCommand() {
     Log::debug("BLE", "radio_on");
     bleRadio.powerOn();
     publish(MQTT_PUB2, "working");
-    clock.delay(200);
+    pause(200);
+
+    // Nothing may come between the last read and WiFi off. The command stays in the queue until then, so
+    // that a repeated "open" is merged with it and does not open the door again after the session.
+    readArrivedCommands();
     setWifi(false);
+    if (!toggleAskedForStatus) // otherwise the toggle still has to run
+        pendingCommands.pop_front();
+
     redLedOn(0);
     board.yield();
     waitForAnswer = true;
