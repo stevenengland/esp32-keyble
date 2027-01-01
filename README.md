@@ -134,7 +134,7 @@ started, shows the true spacing. A line from before a restart carries the
 | `lookup_timeout` | The name server did not answer within 5 seconds. |
 | `connect_failed` | No TCP connection to the server and port. |
 | `write_failed` | The connection broke before everything was sent. |
-| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time. The receiver or the network path can be the cause. |
+| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time, or closed it too early. The receiver or the network path can be the cause. |
 
 #### Following a session in Loki
 

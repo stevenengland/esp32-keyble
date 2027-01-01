@@ -11,10 +11,12 @@
 // A syslog receiver that behaves as told and keeps what it read.
 class FakeSyslogConnection : public SyslogConnection {
 public:
-    enum class Behavior { ReadsAndCloses, RefusesConnection, NeverAnswers, BreaksDuringWrite, NeverCloses };
+    enum class Behavior { ReadsAndCloses, RefusesConnection, NeverAnswers, BreaksDuringWrite, ClosesFirst, NeverCloses };
 
     explicit FakeSyslogConnection(FakeClock &clock) : clock(clock) {}
 
+    // BreaksDuringWrite: not every byte was taken. ClosesFirst: every byte was, but the receiver closed
+    // or reset the connection before the bridge closed its side.
     Behavior behavior = Behavior::ReadsAndCloses;
     uint32_t stepMs = 0;                 // how long each step takes
     std::function<void()> duringWrite;   // what other tasks do meanwhile
@@ -44,6 +46,8 @@ public:
     }
 
     bool waitForReceiverToClose(uint32_t timeoutMs) override {
+        if (behavior == Behavior::ClosesFirst)
+            return false;
         return behavior == Behavior::NeverCloses ? timeOut(timeoutMs) : takesOneStep(timeoutMs);
     }
 

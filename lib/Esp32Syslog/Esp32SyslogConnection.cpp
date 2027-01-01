@@ -66,16 +66,13 @@ bool Esp32SyslogConnection::write(const std::string &data, uint32_t timeoutMs) {
         else if (!wouldBlock() || !waitUntil(Ready::ToWrite, fd, deadline))
             return false;
     }
-    char unused;
-    const int count = recv(fd, &unused, sizeof(unused), 0);
-    return count > 0 || (count < 0 && wouldBlock()); // 0: the receiver has closed already
+    return true;
 }
 
 bool Esp32SyslogConnection::waitForReceiverToClose(uint32_t timeoutMs) {
     const uint32_t deadline = millis() + timeoutMs;
-    if (shutdown(fd, SHUT_WR) != 0)
-        return false;
     return closesWithoutReset(
+        [this] { return shutdown(fd, SHUT_WR) == 0; },
         [this, deadline] { return waitUntil(Ready::ToRead, fd, deadline); },
         [deadline] { return leftUntil(deadline); },
         [](uint32_t ms) { delay(ms); },

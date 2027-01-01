@@ -15,9 +15,10 @@ class SyslogConnection {
 public:
     virtual ~SyslogConnection() = default;
     virtual bool open(const IpAddress &address, uint16_t port, uint32_t timeoutMs) = 0;
-    // True when every byte was taken and the receiver had not closed the connection by then.
+    // True when every byte was taken. The receiver may have read them all by then, and may have closed.
     virtual bool write(const std::string &data, uint32_t timeoutMs) = 0;
-    // Closes the sending side. True when the receiver then closes too, without a reset.
+    // Closes the sending side. True when the receiver then closes too, without a reset. False also when
+    // it had closed before.
     virtual bool waitForReceiverToClose(uint32_t timeoutMs) = 0;
     virtual void close() = 0; // ends every attempt, also one whose open() failed
 };

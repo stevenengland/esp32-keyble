@@ -136,8 +136,15 @@ struct ClosingReceiver {
     int resetAfterMs; // after the close
     uint32_t leftMs;  // of the attempt, when the close arrives
 
+    bool closesFirst = false; // before the bridge has closed its side
+    bool bridgeClosed = false;
     FakeClock clock{};
     uint32_t closedAt = clock.millis();
+
+    bool closeSendingSide() {
+        bridgeClosed = true;
+        return true;
+    }
 
     bool waitToRead() { return dataReads > 0 || closes; }
     uint32_t timeLeftMs() {
@@ -147,12 +154,21 @@ struct ClosingReceiver {
     void pause(uint32_t ms) { clock.advance(ms); }
 
     Received receive() {
+        if (!bridgeClosed && !closesFirst)
+            return Received::Nothing;
         if (dataReads > 0) {
             dataReads--;
             return Received::Data;
         }
         const bool reset = resetAfterMs != NEVER && clock.millis() - closedAt >= static_cast<uint32_t>(resetAfterMs);
         return reset ? Received::Failure : Received::EndOfStream;
+    }
+
+    // What the bridge makes of it.
+    bool confirms() {
+        return closesWithoutReset([&] { return closeSendingSide(); }, [&] { return waitToRead(); },
+                                  [&] { return timeLeftMs(); }, [&](uint32_t ms) { pause(ms); },
+                                  [&] { return receive(); });
     }
 };
 } // namespace
@@ -477,6 +493,7 @@ void test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason(
         {Behavior::RefusesConnection, "reason=connect_failed"},
         {Behavior::NeverAnswers, "reason=connect_failed"},
         {Behavior::BreaksDuringWrite, "reason=write_failed"},
+        {Behavior::ClosesFirst, "reason=not_confirmed"},
         {Behavior::NeverCloses, "reason=not_confirmed"},
     };
     for (const auto &expected : cases) {
@@ -522,6 +539,26 @@ void test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_w
     TEST_ASSERT_EQUAL(0, lines.at(0).find("level=warning area=Log event=lines_dropped count=1 "));
     TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
     TEST_ASSERT_TRUE(contains(lines.at(2), "n=2 "));
+}
+
+void test_a_receiver_that_always_closes_too_early_does_not_block_newer_lines() {
+    // Given a receiver that takes the whole batch and closes before the bridge has closed its side
+    SyslogOnFakeNetwork net;
+    net.receiver.behavior = Behavior::ClosesFirst;
+    net.logLines(1, 1);
+    for (int attempt = 1; attempt <= 3; attempt++)
+        net.deliverAfter(60 * SECOND_MS);
+
+    // When a newer line is logged and the next attempt runs
+    net.logLines(2, 2);
+    net.deliverAfter(60 * SECOND_MS);
+
+    // Then the line was written three times, and the fourth batch reports it and has the newer one
+    TEST_ASSERT_EQUAL(4, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[0].c_str(), net.receiver.batches[2].c_str());
+    const std::vector<std::string> lines = net.receiver.linesOf(3);
+    TEST_ASSERT_EQUAL(1, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_TRUE(contains(lines.back(), " n=2 "));
 }
 
 void test_attempts_that_never_wrote_the_batch_do_not_count_as_tries() {
@@ -640,13 +677,25 @@ void test_a_close_counts_only_without_a_reset_right_behind_it() {
         ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs, expected.leftMs};
 
         // When the bridge waits for the close
-        const bool counts =
-            closesWithoutReset([&] { return receiver.waitToRead(); }, [&] { return receiver.timeLeftMs(); },
-                               [&](uint32_t ms) { receiver.pause(ms); }, [&] { return receiver.receive(); });
+        const bool counts = receiver.confirms();
 
         // Then only a close without a reset is a confirmation, and the attempt does not get longer
         TEST_ASSERT_EQUAL_MESSAGE(expected.counts, counts, std::to_string(expected.resetAfterMs).c_str());
         TEST_ASSERT_LESS_OR_EQUAL_UINT32(expected.leftMs, receiver.clock.millis() - receiver.closedAt);
+    }
+}
+
+void test_a_receiver_that_closed_before_the_bridge_did_confirms_nothing() {
+    // Given receivers that closed, or reset the connection, while the bridge still had its side open
+    for (const int resetAfterMs : {-1, 0}) { // never, at once
+        ClosingReceiver receiver{0, true, resetAfterMs, 1000};
+        receiver.closesFirst = true;
+
+        // When the bridge looks for a confirmation
+        const bool counts = receiver.confirms();
+
+        // Then there is none
+        TEST_ASSERT_FALSE(counts);
     }
 }
 
@@ -1224,11 +1273,13 @@ int main() {
     RUN_TEST(test_a_working_server_is_not_mentioned_in_the_log);
     RUN_TEST(test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason);
     RUN_TEST(test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_with_a_warning);
+    RUN_TEST(test_a_receiver_that_always_closes_too_early_does_not_block_newer_lines);
     RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_as_tries);
     RUN_TEST(test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted);
     RUN_TEST(test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success);
     RUN_TEST(test_a_whole_attempt_takes_at_most_2_seconds);
     RUN_TEST(test_a_close_counts_only_without_a_reset_right_behind_it);
+    RUN_TEST(test_a_receiver_that_closed_before_the_bridge_did_confirms_nothing);
     RUN_TEST(test_an_ip_address_needs_no_lookup);
     RUN_TEST(test_text_that_is_no_ip_address_is_looked_up_as_a_name);
     RUN_TEST(test_a_name_is_looked_up_without_waiting_and_its_address_is_used);
