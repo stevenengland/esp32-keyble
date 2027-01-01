@@ -33,7 +33,8 @@ public:
     // False when the connection did not take the request.
     virtual bool subscribe(const std::string &topic) = 0;
     virtual bool publish(const std::string &topic, const std::string &message) = 0;
-    virtual void loop() = 0;
+    virtual bool hasUnreadData() = 0; // true while loop() still has something to read
+    virtual void loop() = 0;          // reads at most one packet
 };
 
 class BleRadio {

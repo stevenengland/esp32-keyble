@@ -78,6 +78,7 @@ public:
     bool refusesSubscribe = false;
     TlsError tlsError{0, ""};
     std::deque<std::string> incoming; // messages on the command topic that were not read yet
+    int unreadAcknowledgements = 0; // the broker answers every subscription before it sends messages
     std::function<void(const std::string &)> onMessage;
 
     // The broker connection is lost while WiFi stays up.
@@ -107,6 +108,8 @@ public:
     TlsError lastTlsError() override { return tlsError; }
     bool subscribe(const std::string &topic) override {
         subscriptions.push_back(topic);
+        if (!refusesSubscribe)
+            unreadAcknowledgements++;
         return !refusesSubscribe;
     }
 
@@ -117,9 +120,16 @@ public:
         return true;
     }
 
+    bool hasUnreadData() override { return connected() && (unreadAcknowledgements > 0 || !incoming.empty()); }
+
+    // One packet per call, as the MQTT library reads them.
     void loop() override {
-        if (incoming.empty() || !connected())
+        if (!hasUnreadData())
             return;
+        if (unreadAcknowledgements > 0) {
+            unreadAcknowledgements--;
+            return;
+        }
         const std::string message = incoming.front();
         incoming.pop_front();
         onMessage(message);

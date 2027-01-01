@@ -68,6 +68,7 @@ public:
   TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
+  bool hasUnreadData() override; // defined behind wifiClient
   void loop() override { client.loop(); }
 
 private:
@@ -151,6 +152,9 @@ WiFiClient wifiClient;
 #endif
 
 PubSubClient mqttClient(wifiClient);
+
+// What client.loop() itself asks before it reads.
+bool ArduinoMqtt::hasUnreadData() { return wifiClient.available() > 0; }
 
 TlsError ArduinoMqtt::lastTlsError()
 {

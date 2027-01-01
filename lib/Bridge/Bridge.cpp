@@ -37,6 +37,7 @@ const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 const uint32_t LOG_DELIVERY_INTERVAL_MS = 1000; // while idle
 const uint32_t LOG_ADDRESS_WAIT_MS = 2000;      // at boot, for the log server's address
 const uint32_t LOG_ADDRESS_CHECK_INTERVAL_MS = 100;
+const int MQTT_READS_BEFORE_DELIVERY = 10; // packets; bounds one pass under a busy command topic
 
 // A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
@@ -125,23 +126,29 @@ bool Bridge::waitForBleLinkToClose() {
     return true;
 }
 
+// A command can wait unread in the connection. True when one waits, or when there is still more to
+// read than one pass takes.
+bool Bridge::commandMayWait() {
+    for (int reads = 0; reads < MQTT_READS_BEFORE_DELIVERY && pendingCommands.empty() && mqtt.hasUnreadData(); reads++)
+        mqtt.loop();
+    return !pendingCommands.empty() || mqtt.hasUnreadData();
+}
+
 // The boot lines should go out before the first lock session, so the log server's address is
 // worth a short wait. A command from the owner ends it. False when the address is still not known.
 bool Bridge::waitForLogServerAddress() {
     const uint32_t startedAt = clock.millis();
     while (logDelivery.waitsForAddress()) {
-        if (!pendingCommands.empty() || clock.millis() - startedAt >= LOG_ADDRESS_WAIT_MS)
+        if (commandMayWait() || clock.millis() - startedAt >= LOG_ADDRESS_WAIT_MS)
             return false;
-        mqtt.loop(); // brings in a command from the owner
-        if (pendingCommands.empty())
-            pause(LOG_ADDRESS_CHECK_INTERVAL_MS);
+        pause(LOG_ADDRESS_CHECK_INTERVAL_MS);
     }
     return true;
 }
 
 // A command from the owner comes first: a delivery can take up to 2 seconds.
 void Bridge::deliverLogIfNoCommandWaits() {
-    if (!pendingCommands.empty())
+    if (commandMayWait())
         return;
     board.feedWatchdog();
     logDelivery.deliver();

@@ -1244,6 +1244,41 @@ void test_lines_are_delivered_while_the_broker_is_unreachable() {
     TEST_ASSERT_EQUAL(10, gapAfterAttemptSeconds(board.mqtt, 1));
 }
 
+void test_no_delivery_while_a_command_waits_unread_in_the_connection() {
+    // Given an owner who sends "lock" as soon as the result of a status session says "waiting"
+    BridgeOnFakeBoard board;
+    board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    board.bridge.begin();
+    bool sent = false;
+    board.alsoWhileWaiting = [&] {
+        if (!sent && board.published("/task", "waiting")) {
+            sent = true;
+            board.mqtt.incoming.push_back("3");
+        }
+    };
+    int deliveriesWithTheCommandUnread = 0;
+    board.logDelivery.onDeliver = [&] { deliveriesWithTheCommandUnread += board.mqtt.incoming.empty() ? 0 : 1; };
+
+    // When both sessions have run
+    board.runUntil([&] { return board.publishedOn("/state").size() == 2; });
+
+    // Then no delivery started while the command was waiting
+    TEST_ASSERT_EQUAL(2, board.publishedOn("/state").size());
+    TEST_ASSERT_EQUAL(0, deliveriesWithTheCommandUnread);
+}
+
+void test_the_boot_delivers_nothing_while_a_command_waits_unread() {
+    // Given a server that needs no lookup, and a command that arrived while the bridge connected
+    BridgeOnFakeBoard board;
+    board.mqtt.incoming.push_back("3");
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then there is no delivery
+    TEST_ASSERT_EQUAL(0, board.logDelivery.attemptTimes.size());
+}
+
 void test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits() {
     // Given an idle bridge that gets a command, and then the broker is lost for three attempts
     BridgeOnFakeBoard board;
@@ -1464,6 +1499,8 @@ int main() {
     RUN_TEST(test_an_idle_bridge_delivers_at_most_once_per_second);
     RUN_TEST(test_no_delivery_during_a_lock_session_or_before_its_result_is_published);
     RUN_TEST(test_no_delivery_between_two_waiting_commands);
+    RUN_TEST(test_no_delivery_while_a_command_waits_unread_in_the_connection);
+    RUN_TEST(test_the_boot_delivers_nothing_while_a_command_waits_unread);
     RUN_TEST(test_lines_are_delivered_while_the_broker_is_unreachable);
     RUN_TEST(test_no_delivery_while_the_broker_is_unreachable_and_a_command_waits);
     RUN_TEST(test_the_watchdog_is_fed_right_before_and_after_a_delivery);
