@@ -24,6 +24,8 @@ const std::string COMMAND_RESET = "0";
 
 // A command that moves the lock and waited longer than this is dropped.
 const uint32_t COMMAND_MAX_AGE_MS = 30000;
+// Behind a session without an answer nothing may run: a toggle there would start from the wrong state.
+static_assert(COMMAND_MAX_AGE_MS < LOCK_TIMEOUT * 2000 + 1000, "a waiting command must not outlive a lock timeout");
 
 const size_t CARD_KEY_LENGTH = 56;
 
