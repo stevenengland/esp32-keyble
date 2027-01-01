@@ -159,6 +159,8 @@ First look at the log over USB.
   - expects RFC 5424 with octet counting, not lines ended by a newline,
   - has no rate limit that silently drops the burst after a lock session.
 
+## Setup
+
 Step by step setup:
 
 - Erase the flash first because of SPIFFS usage and maybe stored old WiFi credentials.
