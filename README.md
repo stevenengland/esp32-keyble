@@ -195,7 +195,7 @@ Endpoints are:
 - /state as strings; locked, unlocked, open, moving, timeout
 - /task working; if the lock has already received a command to be executed, waiting; ready to receive a command
 
-Send commands without the retain flag. The bridge ignores a command that the broker kept and sends after a (re)connect, and clears it there. A command that moves the lock is also dropped when it has waited for more than 30 seconds, for example because the lock did not answer the command before it. Two toggles that wait together cancel each other out, and only the status is requested.
+Send commands without the retain flag. The bridge ignores a command that the broker kept and sends after a (re)connect, and clears it there. A command that moves the lock is also dropped when it has waited for more than 60 seconds, for example because the lock did not answer the command before it. Two toggles that wait together cancel each other out, and only the status is requested.
 
 The /task endpoint is usefull, because the ESP toggles between WiFi and BLE connections. If the bridge is connected to WiFi and recieves a command via MQTT, it disables WiFi, connects to the lock via BLE, reconnects after the BLE task has finished and publishes the new state to the mqtt broker.
 

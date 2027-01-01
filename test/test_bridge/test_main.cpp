@@ -1885,20 +1885,20 @@ std::string sessionsAfterWaiting(SessionStart &start, const std::string &command
     return start.sessions();
 }
 
-void test_a_command_that_moves_the_lock_expires_after_30_seconds() {
+void test_a_command_that_moves_the_lock_expires_after_60_seconds() {
     const std::pair<const char *, const char *> commands[] = {
         {"2", "unlock"}, {"3", "lock"}, {"4", "open"}, {"5", "toggle"}};
     for (const auto &command : commands) {
-        // Given a command that waited 30 seconds, then it still runs
+        // Given a command that waited 60 seconds, then it still runs
         SessionStart inTime;
-        TEST_ASSERT_EQUAL_STRING(command.second, sessionsAfterWaiting(inTime, command.first, 30000).c_str());
+        TEST_ASSERT_EQUAL_STRING(command.second, sessionsAfterWaiting(inTime, command.first, 60000).c_str());
 
         // Given one that waited longer, then it is dropped, with one warning
         SessionStart late;
-        TEST_ASSERT_EQUAL_STRING("", sessionsAfterWaiting(late, command.first, 31000).c_str());
+        TEST_ASSERT_EQUAL_STRING("", sessionsAfterWaiting(late, command.first, 61000).c_str());
         TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_UNLOCKED, late.board.lock.lockStatus);
         TEST_ASSERT_EQUAL(1, late.log.count(std::string("level=warning area=Command event=command_dropped command=") +
-                                            command.second + " reason=too_old age_s=31"));
+                                            command.second + " reason=too_old age_s=61"));
         TEST_ASSERT_EQUAL(1, late.log.count("level=warning"));
     }
 }
@@ -1909,25 +1909,25 @@ void test_a_status_request_does_not_expire() {
 }
 
 void test_a_merged_command_counts_from_its_last_repetition() {
-    // Given an "open" that has waited 20 seconds
+    // Given an "open" that has waited 40 seconds
     SessionStart start;
     start.board.bridge.onMqttMessage("4");
-    start.board.clock.advance(20 * SECOND_MS);
+    start.board.clock.advance(40 * SECOND_MS);
 
-    // When it is repeated and waits another 20 seconds
+    // When it is repeated and waits another 40 seconds
     // Then it runs, once
-    TEST_ASSERT_EQUAL_STRING("open", sessionsAfterWaiting(start, "4", 20 * SECOND_MS).c_str());
+    TEST_ASSERT_EQUAL_STRING("open", sessionsAfterWaiting(start, "4", 40 * SECOND_MS).c_str());
 }
 
 void test_the_age_is_right_when_the_clock_wraps() {
-    for (uint32_t waitedMs : {20 * SECOND_MS, 40 * SECOND_MS}) {
+    for (uint32_t waitedMs : {40 * SECOND_MS, 80 * SECOND_MS}) {
         // Given a bridge that has run for 49.7 days, 10 seconds before its clock starts again at 0
         SessionStart start;
         start.board.clock.advance(UINT32_MAX - 10 * SECOND_MS - start.board.clock.millis());
         start.board.startedAt = start.board.clock.millis();
 
         // When "open" waits across that moment, then only its real age counts
-        TEST_ASSERT_EQUAL_STRING(waitedMs > 30000 ? "" : "open", sessionsAfterWaiting(start, "4", waitedMs).c_str());
+        TEST_ASSERT_EQUAL_STRING(waitedMs > 60000 ? "" : "open", sessionsAfterWaiting(start, "4", waitedMs).c_str());
     }
 }
 
@@ -1949,17 +1949,18 @@ void test_an_open_behind_a_session_without_an_answer_is_dropped() {
 }
 
 void test_an_open_that_waited_for_the_broker_is_dropped() {
-    // Given an "open" that arrives just before WiFi goes off, and a broker that is then away for 35 seconds
+    // Given an "open" that arrives just before WiFi goes off, and a broker that is then away for 75 seconds
     SessionStart start;
     start.board.mqtt.receive("1");
     start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("4"); });
-    start.board.mqtt.connectFailures = 3;
+    start.board.mqtt.connectFailures = 4;
 
     // When the bridge is connected again
     start.finish();
 
     // Then the door does not open any more
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=open reason=too_old"));
 }
 
 void test_a_toggle_whose_status_session_took_too_long_moves_nothing() {
@@ -1969,7 +1970,7 @@ void test_a_toggle_whose_status_session_took_too_long_moves_nothing() {
     start.forgetThePast();
     start.board.mqtt.receive("5");
     start.run(0, nullptr);
-    start.board.mqtt.connectFailures = 3;
+    start.board.mqtt.connectFailures = 4;
 
     // When the bridge is connected again
     start.finish();
@@ -1989,7 +1990,7 @@ void test_two_toggles_of_different_age_move_nothing() {
     // Given a toggle that is too old
     SessionStart start;
     start.board.bridge.onMqttMessage("5");
-    start.board.clock.advance(31 * SECOND_MS);
+    start.board.clock.advance(61 * SECOND_MS);
 
     // When a second one arrives, also with a status request in between
     start.board.bridge.onMqttMessage("1");
@@ -2048,7 +2049,7 @@ void test_a_toggle_behind_an_expired_command_is_dropped_with_it() {
     // Given a "lock" that is too old, and a newer toggle that was meant to follow it
     SessionStart start;
     start.board.bridge.onMqttMessage("3");
-    start.board.clock.advance(25 * SECOND_MS);
+    start.board.clock.advance(55 * SECOND_MS);
     start.board.bridge.onMqttMessage("1");
 
     // When the bridge gets to them
@@ -2056,7 +2057,7 @@ void test_a_toggle_behind_an_expired_command_is_dropped_with_it() {
 
     // Then only the status request runs
     TEST_ASSERT_EQUAL_STRING("status", sessions.c_str());
-    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=lock reason=too_old age_s=31"));
+    TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=lock reason=too_old age_s=61"));
     TEST_ASSERT_EQUAL(1, start.log.count("event=command_dropped command=toggle reason=followed_a_dropped_command age_s=6"));
 }
 
@@ -2064,7 +2065,7 @@ void test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one() {
     // Given a "lock" that is too old, and a newer "unlock" and toggle
     SessionStart start(FakeSmartLock::STATUS_LOCKED);
     start.board.bridge.onMqttMessage("3");
-    start.board.clock.advance(31 * SECOND_MS);
+    start.board.clock.advance(61 * SECOND_MS);
     start.board.bridge.onMqttMessage("2");
     start.board.bridge.onMqttMessage("5");
 
@@ -2168,7 +2169,7 @@ int main() {
     RUN_TEST(test_a_kept_command_that_cannot_be_cleared_still_never_runs);
     RUN_TEST(test_a_fresh_command_that_crosses_with_the_clear_runs_once);
     RUN_TEST(test_a_kept_command_reset_is_left_alone);
-    RUN_TEST(test_a_command_that_moves_the_lock_expires_after_30_seconds);
+    RUN_TEST(test_a_command_that_moves_the_lock_expires_after_60_seconds);
     RUN_TEST(test_a_status_request_does_not_expire);
     RUN_TEST(test_a_merged_command_counts_from_its_last_repetition);
     RUN_TEST(test_the_age_is_right_when_the_clock_wraps);
