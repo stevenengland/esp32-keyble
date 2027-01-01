@@ -373,6 +373,23 @@ The other runs were repeated with the final code:
   another system does. A receiver that closes normally without having read is
   not something the bridge can see.
 
+## Restarts with the finished client
+
+**Not checked on the board yet, and the change is not to be merged before this
+check.** Keeping unsent lines over a restart is covered by native tests and by a
+CI check of where the log memory lies in both firmware files.
+
+Still open:
+
+- A software restart, a crash and a watchdog reset of the finished client with
+  WiFi on: the unsent lines arrive after the next start, before the new ones.
+- These resets provoked by the firmware itself, not through the serial adapter.
+- The start after the serial adapter's reset: nothing old arrives.
+- The free stack and the time to add a line to the buffer.
+
+The figures under "Restart memory" come from the probe firmware, not from the
+finished client.
+
 ## Not measured
 
 - A real power cut.
