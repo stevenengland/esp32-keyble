@@ -1,6 +1,8 @@
 #ifndef TEST_SUPPORT_FAKE_BOARD_SERVICES_H
 #define TEST_SUPPORT_FAKE_BOARD_SERVICES_H
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -192,6 +194,8 @@ public:
     void yield() override {}
     ResetReason resetReason() override { return lastReset; }
 
+    uint32_t unfedMs() { return clock.millis() - lastFeed; }
+
     void armWatchdog() {
         lastFeed = clock.millis();
         longestGap = 0;
@@ -207,6 +211,36 @@ private:
     Clock &clock;
     uint32_t lastFeed = 0;
     uint32_t longestGap = 0;
+};
+
+// A log server as Bridge sees it.
+class FakeLogDelivery : public LogDelivery {
+public:
+    explicit FakeLogDelivery(Clock &clock) : clock(clock) {}
+
+    uint32_t addressKnownAt = 0; // clock reading from which on no lookup is pending
+    uint32_t attemptMs = 0;      // how long one delivery takes
+    std::vector<uint32_t> attemptTimes;
+    std::function<void()> onNetworkJoined;
+    std::function<void()> onDeliver;
+
+    void networkJoined() override {
+        if (onNetworkJoined)
+            onNetworkJoined();
+    }
+
+    bool waitsForAddress() override { return clock.millis() < addressKnownAt; }
+
+    void deliver() override {
+        attemptTimes.push_back(clock.millis());
+        if (onDeliver)
+            onDeliver();
+        if (attemptMs > 0)
+            clock.delay(attemptMs);
+    }
+
+private:
+    Clock &clock;
 };
 
 #endif // TEST_SUPPORT_FAKE_BOARD_SERVICES_H

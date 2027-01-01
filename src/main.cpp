@@ -150,6 +150,7 @@ ArduinoWifi arduinoWifi;
 ArduinoMqtt arduinoMqtt(mqttClient);
 Esp32BleRadio bleRadio;
 Esp32Board board;
+NoLogDelivery logDelivery;
 
 Esp32BleTransport *bleTransport;
 eQ3 *keyble;
@@ -187,7 +188,7 @@ void setup()
   // pin to core 1 (where the Arduino main loop resides), priority 1
   xTaskCreatePinnedToCore(&lockWorkerTask, "worker", 10000, keyble, 1, nullptr, 1);
 
-  bridge = new Bridge({MqttTopic, KeyBleKeyCode}, arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble);
+  bridge = new Bridge({MqttTopic, KeyBleKeyCode}, arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
   // Watch the boot too: the WiFi and MQTT waits in begin() feed the watchdog.
   esp_task_wdt_init(WDT_TIMEOUT, true); // Initialize ESP32 Task WDT
   esp_task_wdt_add(NULL);               // Subscribe to the Task WDT

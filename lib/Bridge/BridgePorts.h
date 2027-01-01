@@ -55,4 +55,21 @@ public:
     virtual ResetReason resetReason() = 0;
 };
 
+// Takes waiting log lines to a server. Bridge only picks the moment; no call fails.
+class LogDelivery {
+public:
+    virtual ~LogDelivery() = default;
+    virtual void networkJoined() = 0;   // a server given by name can be looked up now
+    virtual bool waitsForAddress() = 0; // true while that lookup has no answer yet; never blocks
+    virtual void deliver() = 0;         // at most one attempt, which blocks for up to 2 seconds
+};
+
+// For a bridge without a log server.
+class NoLogDelivery : public LogDelivery {
+public:
+    void networkJoined() override {}
+    bool waitsForAddress() override { return false; }
+    void deliver() override {}
+};
+
 #endif // BRIDGE_PORTS_H
