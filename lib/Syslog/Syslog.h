@@ -34,7 +34,7 @@ public:
     void append(Log::Level level, const std::string &line);
 
     // From the loop task only.
-    // At most one attempt, at most 2 seconds. Does nothing when no line waits.
+    // At most one attempt, at most 2 seconds. Does nothing when no line waits or the retry is not due.
     void deliver();
 
 private:
@@ -43,9 +43,14 @@ private:
         uint32_t lastSeq;
     };
 
+    bool isDue();
     Batch nextBatch();
     std::string frame(Log::Level level, const std::string &text, uint64_t uptimeMs, uint32_t seq) const;
-    bool send(const Batch &batch); // true when the receiver confirmed
+    const char *send(const Batch &batch); // null when the receiver confirmed, else the reason
+    void countTry(uint32_t lastSeq);
+    void forgetTries();
+    void failed(const char *reason);
+    void succeeded();
 
     SyslogConfig config;
     LogBuffer buffer;
@@ -53,6 +58,12 @@ private:
     SyslogConnection &connection;
 
     IpAddress address;
+
+    bool isFailing = false;
+    uint32_t retryDelayMs = 0; // 0: no failure to wait for
+    uint32_t failedAt = 0;
+    uint32_t unconfirmedLastSeq = 0; // last line of a batch that was written but not confirmed; 0: none
+    int unconfirmedTries = 0;
 };
 
 #endif // SYSLOG_H

@@ -1,9 +1,15 @@
 #include "Syslog.h"
 
+#include <algorithm>
+
 namespace {
 const uint32_t OPEN_TIMEOUT_MS = 1000;
 const uint32_t ATTEMPT_TIMEOUT_MS = 2000; // open, write and the wait for the close together
+const uint32_t FIRST_RETRY_DELAY_MS = 5000;
+const uint32_t LONGEST_RETRY_DELAY_MS = 60000;
 const int FACILITY_LOCAL0 = 16;
+const int MAX_UNCONFIRMED_TRIES = 3;
+const char *const NOT_CONFIRMED = "not_confirmed"; // the batch was written, but no close came
 
 // RFC 5424 severity; trace is never sent.
 int severityOf(Log::Level level) {
@@ -51,9 +57,58 @@ void Syslog::append(Log::Level level, const std::string &line) {
 
 void Syslog::deliver() {
     buffer.followClock();
+    if (!isDue())
+        return;
     const Batch batch = nextBatch();
-    if (!batch.messages.empty() && send(batch))
-        buffer.confirm(batch.lastSeq);
+    if (batch.messages.empty())
+        return;
+    const char *reason = send(batch);
+    if (reason == NOT_CONFIRMED)
+        countTry(batch.lastSeq);
+    if (reason) {
+        failed(reason);
+        return;
+    }
+    buffer.confirm(batch.lastSeq);
+    forgetTries();
+    succeeded();
+}
+
+// A batch that was written again and again is given up; the next one reports its lines as dropped.
+void Syslog::countTry(uint32_t lastSeq) {
+    unconfirmedLastSeq = lastSeq;
+    if (++unconfirmedTries < MAX_UNCONFIRMED_TRIES)
+        return;
+    buffer.discard(lastSeq);
+    forgetTries();
+}
+
+void Syslog::forgetTries() {
+    unconfirmedLastSeq = 0;
+    unconfirmedTries = 0;
+}
+
+// Unsigned arithmetic, so that the clock may wrap.
+bool Syslog::isDue() {
+    return retryDelayMs == 0 || clock.millis() - failedAt >= retryDelayMs;
+}
+
+void Syslog::failed(const char *reason) {
+    retryDelayMs = retryDelayMs == 0 ? FIRST_RETRY_DELAY_MS : std::min(2 * retryDelayMs, LONGEST_RETRY_DELAY_MS);
+    failedAt = clock.millis();
+    // Only the change is logged, or the failures would fill the buffer.
+    if (isFailing)
+        return;
+    isFailing = true;
+    Log::warning("Log", "delivery_failed", {{"reason", reason}});
+}
+
+void Syslog::succeeded() {
+    retryDelayMs = 0;
+    if (!isFailing)
+        return;
+    isFailing = false;
+    Log::info("Log", "delivery_restored");
 }
 
 Syslog::Batch Syslog::nextBatch() {
@@ -65,6 +120,11 @@ Syslog::Batch Syslog::nextBatch() {
         const bool isFirst = batch.messages.empty();
         // Lines evicted since the last read end the batch: the gap has to be seen.
         if (!isFirst && line.seq != seq)
+            break;
+        // An unconfirmed batch is repeated as it was, unless none of its lines is left.
+        if (isFirst && line.seq > unconfirmedLastSeq)
+            forgetTries();
+        if (unconfirmedLastSeq != 0 && line.seq > unconfirmedLastSeq)
             break;
         std::string message = frame(line.level, line.text, line.uptimeMs, line.seq);
         // The warning stands in the place of the last lost line. At level error it is not sent.
@@ -88,15 +148,19 @@ std::string Syslog::frame(Log::Level level, const std::string &text, uint64_t up
     return Log::decimal(message.size()) + " " + message;
 }
 
-bool Syslog::send(const Batch &batch) {
+const char *Syslog::send(const Batch &batch) {
     const uint32_t startedAt = clock.millis();
     const auto timeLeft = [&]() -> uint32_t {
         const uint32_t spent = clock.millis() - startedAt;
         return spent < ATTEMPT_TIMEOUT_MS ? ATTEMPT_TIMEOUT_MS - spent : 0;
     };
-    const bool confirmed = connection.open(address, config.port, OPEN_TIMEOUT_MS) &&
-                           connection.write(batch.messages, timeLeft()) &&
-                           connection.waitForReceiverToClose(timeLeft());
+    const char *reason = nullptr;
+    if (!connection.open(address, config.port, OPEN_TIMEOUT_MS))
+        reason = "connect_failed";
+    else if (!connection.write(batch.messages, timeLeft()))
+        reason = "write_failed";
+    else if (!connection.waitForReceiverToClose(timeLeft()))
+        reason = NOT_CONFIRMED;
     connection.close();
-    return confirmed;
+    return reason;
 }

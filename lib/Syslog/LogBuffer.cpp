@@ -57,6 +57,11 @@ struct LogBuffer::State {
         used -= size;
         oldestSeq++;
     }
+
+    void removeUpTo(uint32_t lastSeq, const uint8_t *ring, size_t ringSize) {
+        while (used > 0 && oldestSeq <= lastSeq)
+            removeOldest(ring, ringSize);
+    }
 };
 
 LogBuffer::LogBuffer(void *memory, size_t size, Clock &clock)
@@ -109,6 +114,10 @@ uint32_t LogBuffer::nextToDeliver() {
 void LogBuffer::confirm(uint32_t lastSeq) {
     MutexLock lock(mutex, UINT32_MAX);
     state.nextToDeliver = lastSeq + 1;
-    while (state.used > 0 && state.oldestSeq <= lastSeq)
-        state.removeOldest(ring, ringSize);
+    state.removeUpTo(lastSeq, ring, ringSize);
+}
+
+void LogBuffer::discard(uint32_t lastSeq) {
+    MutexLock lock(mutex, UINT32_MAX);
+    state.removeUpTo(lastSeq, ring, ringSize);
 }

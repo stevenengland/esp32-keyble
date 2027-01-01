@@ -348,6 +348,200 @@ void test_a_line_is_cut_at_512_bytes() {
     TEST_ASSERT_EQUAL_STRING((std::string(512, 'b') + " uptime=1.000 seq=2").c_str(), lines.at(1).c_str());
 }
 
+void test_lines_stay_when_the_server_is_down_and_arrive_later_in_order() {
+    // Given a server that is down while lines are logged
+    SyslogOnFakeNetwork net;
+    net.receiver.behavior = Behavior::RefusesConnection;
+    net.logLines(1, 2);
+    net.syslog.deliver();
+    net.deliverAfter(5 * SECOND_MS);
+
+    // When it is back at the next attempt
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(10 * SECOND_MS);
+    net.deliverAfter(SECOND_MS);
+
+    // Then the lines arrive once, in order, with one line for each change
+    const std::vector<std::string> first = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(3, first.size());
+    TEST_ASSERT_TRUE(contains(first.at(0), "n=1 "));
+    TEST_ASSERT_TRUE(contains(first.at(1), "n=2 "));
+    TEST_ASSERT_EQUAL(0, first.at(2).find("level=warning area=Log event=delivery_failed reason=connect_failed "));
+    const std::vector<std::string> second = net.receiver.linesOf(1);
+    TEST_ASSERT_EQUAL(1, second.size());
+    TEST_ASSERT_EQUAL(0, second.at(0).find("level=info area=Log event=delivery_restored "));
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed"));
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_restored"));
+}
+
+void test_a_working_server_is_not_mentioned_in_the_log() {
+    // Given
+    SyslogOnFakeNetwork net;
+
+    // When two deliveries work from the start
+    net.logLines(1, 1);
+    net.syslog.deliver();
+    net.logLines(2, 2);
+    net.deliverAfter(SECOND_MS);
+
+    // Then no delivery line is written
+    TEST_ASSERT_EQUAL(2, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_"));
+}
+
+void test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason() {
+    // Given
+    struct {
+        Behavior behavior;
+        const char *reason;
+    } cases[] = {
+        {Behavior::RefusesConnection, "reason=connect_failed"},
+        {Behavior::NeverAnswers, "reason=connect_failed"},
+        {Behavior::BreaksDuringWrite, "reason=write_failed"},
+        {Behavior::NeverCloses, "reason=not_confirmed"},
+    };
+    for (const auto &expected : cases) {
+        SyslogOnFakeNetwork net;
+        net.logLines(1, 1);
+        net.receiver.behavior = expected.behavior;
+
+        // When the attempt fails and the next one works
+        net.syslog.deliver();
+        net.receiver.batches.clear();
+        net.receiver.behavior = Behavior::ReadsAndCloses;
+        net.deliverAfter(5 * SECOND_MS);
+
+        // Then the line was kept, and the reason is logged
+        TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), "n=1 "));
+        TEST_ASSERT_EQUAL(1, net.serialLinesWith(expected.reason));
+    }
+}
+
+void test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_with_a_warning() {
+    // Given a receiver that reads but never closes, and a line logged after the first try
+    SyslogOnFakeNetwork net;
+    net.receiver.behavior = Behavior::NeverCloses;
+    net.logLines(1, 1);
+    net.syslog.deliver();
+    net.logLines(2, 2);
+    net.deliverAfter(5 * SECOND_MS);
+    net.deliverAfter(10 * SECOND_MS);
+
+    // When the receiver closes as it should at the fourth attempt
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(20 * SECOND_MS);
+
+    // Then the first three attempts had the same single line
+    TEST_ASSERT_EQUAL(4, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(1, net.receiver.linesOf(0).size());
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[0].c_str(), net.receiver.batches[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[0].c_str(), net.receiver.batches[2].c_str());
+
+    // And the fourth reports it as dropped and goes on with the lines logged since
+    const std::vector<std::string> lines = net.receiver.linesOf(3);
+    TEST_ASSERT_EQUAL(3, lines.size());
+    TEST_ASSERT_EQUAL(0, lines.at(0).find("level=warning area=Log event=lines_dropped count=1 "));
+    TEST_ASSERT_TRUE(contains(lines.at(1), "event=delivery_failed reason=not_confirmed"));
+    TEST_ASSERT_TRUE(contains(lines.at(2), "n=2 "));
+}
+
+void test_attempts_that_never_wrote_the_batch_do_not_count_as_tries() {
+    // Given two unconfirmed tries with several refused connections around them
+    SyslogOnFakeNetwork net;
+    net.logLines(1, 1);
+    const Behavior attempts[] = {Behavior::RefusesConnection, Behavior::NeverCloses, Behavior::RefusesConnection,
+                                 Behavior::BreaksDuringWrite, Behavior::NeverCloses, Behavior::RefusesConnection};
+    for (Behavior behavior : attempts) {
+        net.receiver.behavior = behavior;
+        net.deliverAfter(60 * SECOND_MS);
+    }
+    net.receiver.batches.clear();
+
+    // When the server works again
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(60 * SECOND_MS);
+
+    // Then the line is still there
+    TEST_ASSERT_TRUE(contains(net.receiver.linesOf(0).at(0), "n=1 "));
+}
+
+void test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted() {
+    // Given a line that was written twice without confirmation and then made room for newer ones
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+    net.receiver.behavior = Behavior::NeverCloses;
+    net.logLines(1, 1);
+    net.syslog.deliver();
+    net.deliverAfter(5 * SECOND_MS);
+    net.logLines(2, 40);
+
+    // When the newer lines are written twice without confirmation too, and then confirmed
+    net.deliverAfter(10 * SECOND_MS);
+    net.deliverAfter(20 * SECOND_MS);
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(40 * SECOND_MS);
+
+    // Then they were repeated as they were, not given up
+    TEST_ASSERT_EQUAL(5, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL_STRING(net.receiver.batches[2].c_str(), net.receiver.batches[4].c_str());
+}
+
+void test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success() {
+    // Given a server that is down
+    SyslogOnFakeNetwork net;
+    net.receiver.behavior = Behavior::RefusesConnection;
+    net.logLines(1, 1);
+
+    // When the bridge offers a delivery every second
+    for (int second = 0; second < 200; second++)
+        net.deliverAfter(SECOND_MS);
+
+    // Then the attempts are 5, 10, 20, 40, 60 and 60 seconds apart, and the failure is logged once
+    const uint32_t gaps[] = {5, 10, 20, 40, 60, 60};
+    for (size_t i = 0; i < 6; i++)
+        TEST_ASSERT_EQUAL(gaps[i] * SECOND_MS, net.receiver.attemptTimes.at(i + 1) - net.receiver.attemptTimes[i]);
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed"));
+
+    // And when one delivery works and the next one fails, the wait is 5 seconds again
+    net.receiver.behavior = Behavior::ReadsAndCloses;
+    net.deliverAfter(60 * SECOND_MS);
+    net.receiver.behavior = Behavior::RefusesConnection;
+    net.receiver.attemptTimes.clear();
+    for (int second = 0; second < 10; second++)
+        net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_EQUAL(5 * SECOND_MS, net.receiver.attemptTimes.at(1) - net.receiver.attemptTimes.at(0));
+}
+
+void test_a_whole_attempt_takes_at_most_2_seconds() {
+    // Given receivers that are slow in every step, that never answer and that never close
+    struct {
+        Behavior behavior;
+        uint32_t stepMs;
+        uint32_t longestMs;
+    } cases[] = {
+        {Behavior::ReadsAndCloses, 900, 2000},
+        {Behavior::ReadsAndCloses, 1100, 1000}, // the connect has 1 second of it
+        {Behavior::NeverAnswers, 0, 1000},
+        {Behavior::NeverCloses, 0, 2000},
+        {Behavior::NeverCloses, 900, 2000},
+    };
+    for (const auto &slow : cases) {
+        SyslogOnFakeNetwork net;
+        net.logLines(1, 1);
+        net.receiver.behavior = slow.behavior;
+        net.receiver.stepMs = slow.stepMs;
+        const uint32_t start = net.clock.millis();
+
+        // When one delivery runs
+        net.syslog.deliver();
+
+        // Then all steps together stay within the limit, and the connection is closed
+        TEST_ASSERT_EQUAL(1, net.receiver.attemptTimes.size());
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(slow.longestMs, net.clock.millis() - start);
+        TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed"));
+        TEST_ASSERT_FALSE(net.receiver.isOpen);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -364,5 +558,13 @@ int main() {
     RUN_TEST(test_lines_evicted_behind_a_batch_that_is_sent_are_counted);
     RUN_TEST(test_at_level_error_a_loss_shows_only_as_a_gap_in_the_numbers);
     RUN_TEST(test_a_line_is_cut_at_512_bytes);
+    RUN_TEST(test_lines_stay_when_the_server_is_down_and_arrive_later_in_order);
+    RUN_TEST(test_a_working_server_is_not_mentioned_in_the_log);
+    RUN_TEST(test_a_delivery_that_is_not_confirmed_keeps_the_lines_and_names_the_reason);
+    RUN_TEST(test_a_batch_is_written_three_times_without_confirmation_and_then_dropped_with_a_warning);
+    RUN_TEST(test_attempts_that_never_wrote_the_batch_do_not_count_as_tries);
+    RUN_TEST(test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted);
+    RUN_TEST(test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success);
+    RUN_TEST(test_a_whole_attempt_takes_at_most_2_seconds);
     return UNITY_END();
 }
