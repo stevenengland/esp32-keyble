@@ -78,12 +78,24 @@ public:
     bool refusesPublish = false;
     bool refusesSubscribe = false;
     TlsError tlsError{0, ""};
-    std::deque<std::string> incoming; // messages on the command topic that were not read yet
-    int unreadAcknowledgements = 0; // the broker answers every subscription before it sends messages
-    std::function<void(const std::string &)> onMessage;
-    std::string retained; // what the broker keeps for the command topic and sends after every subscription
 
-    // Another client sends a command. Without a session the broker has nobody to pass it on to.
+    // A message as it reaches the bridge.
+    struct Message {
+        std::string payload;
+        bool retainFlag;
+        Message(const std::string &payload, bool retainFlag = false) : payload(payload), retainFlag(retainFlag) {}
+        Message(const char *payload) : Message(std::string(payload)) {}
+    };
+    std::deque<Message> incoming; // messages on the command topic that were not read yet
+    int unreadAcknowledgements = 0; // the broker answers every subscription before it sends messages
+    std::function<void(const std::string &, bool retainFlag)> onMessage;
+    std::string retained; // what the broker keeps for the command topic and sends after every subscription
+    bool refusesClear = false;
+    bool losesClear = false; // the connection takes it, but it never reaches the broker
+
+    // Another client sends a command. Without a session the broker has nobody to pass it on to. The
+    // broker sets the retain flag only on what it sends because of a new subscription, not on what it
+    // passes on to an existing one (MQTT 3.1.1, 3.3.1.3).
     void receive(const std::string &message, bool retain = false) {
         if (retain)
             retained = message;
@@ -131,7 +143,7 @@ public:
         unreadAcknowledgements++;
         subscribedTopic = topic;
         if (!retained.empty())
-            incoming.push_back(retained);
+            incoming.push_back({retained, true});
         return true;
     }
 
@@ -145,6 +157,17 @@ public:
         return true;
     }
 
+    bool clearRetained(const std::string &topic) override {
+        if (!connected() || refusesClear)
+            return false;
+        if (losesClear)
+            return true;
+        retained.clear();
+        if (topic == subscribedTopic)
+            incoming.push_back("");
+        return true;
+    }
+
     bool hasUnreadData() override { return connected() && (unreadAcknowledgements > 0 || !incoming.empty()); }
 
     // One packet per call, as the MQTT library reads them.
@@ -155,9 +178,9 @@ public:
             unreadAcknowledgements--;
             return;
         }
-        const std::string message = incoming.front();
+        const Message message = incoming.front();
         incoming.pop_front();
-        onMessage(message);
+        onMessage(message.payload, message.retainFlag);
     }
 
     std::string lastPublished(const std::string &topic) const {

@@ -70,6 +70,7 @@ public:
   TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
+  bool clearRetained(const std::string &topic) override { return client.publish(topic.c_str(), "", true); }
   bool hasUnreadData() override; // defined behind wifiClient
   void loop() override { client.loop(); }
 
@@ -228,7 +229,7 @@ Bridge *bridge;
 
 void MqttCallback(char *topic, byte *payload, unsigned int length)
 {
-  bridge->onMqttMessage(std::string((char *)payload, length));
+  bridge->onMqttMessage(std::string((char *)payload, length), mqttClient.retained());
 }
 
 // Runs the lock's connection state machine next to the Arduino loop.

@@ -18,8 +18,14 @@ const char COMMAND_OPEN = '4';
 const char COMMAND_TOGGLE = '5';
 const char COMMAND_PAIR = '6';
 
-// Published to the command topic before a command runs, so that a reboot does not repeat it.
+// Published to the command topic before a command runs. It tells other clients that the command was
+// taken. It is not retained, so it does not clear a command that the broker keeps.
 const std::string COMMAND_RESET = "0";
+
+// A command that moves the lock and waited longer than this is dropped.
+const uint32_t COMMAND_MAX_AGE_MS = 60000;
+// Behind a session without an answer nothing may run: a toggle there would start from the wrong state.
+static_assert(COMMAND_MAX_AGE_MS < LOCK_TIMEOUT * 2000 + 1000, "a waiting command must not outlive a lock timeout");
 
 const size_t CARD_KEY_LENGTH = 56;
 
@@ -98,6 +104,10 @@ const char *commandName(char command) {
     default:
         return nullptr;
     }
+}
+
+bool movesTheLock(char command) {
+    return command == COMMAND_UNLOCK || command == COMMAND_LOCK || command == COMMAND_OPEN || command == COMMAND_TOGGLE;
 }
 
 bool isKnownLockState(int status) {
@@ -190,9 +200,16 @@ void Bridge::greenLedOn(int duration) {
 }
 
 // ---[MqttCallback]------------------------------------------------------------
-void Bridge::onMqttMessage(const std::string &payload) {
+void Bridge::onMqttMessage(const std::string &payload, bool kept) {
+    if (payload.empty()) { // clears the command that the broker kept
+        Log::debug("Command", "command_topic_cleared");
+        return;
+    }
     const char command = payload[0];
-    if (const char *name = commandName(command)) {
+    const char *name = commandName(command);
+    if (name && kept) {
+        ignoreKeptCommand(name);
+    } else if (name) {
         Log::info("Command", "command_received", {{"command", name}});
         enqueueCommand(command);
     } else if (payload == COMMAND_RESET) {
@@ -203,16 +220,70 @@ void Bridge::onMqttMessage(const std::string &payload) {
     }
 }
 
+// Nobody knows how old a command is that the broker kept. It may even have run already: the broker
+// passes a retained command on without the flag while the bridge is subscribed, and keeps a copy.
+// Only its flag counts, so it stays ignored when the clear gets lost.
+void Bridge::ignoreKeptCommand(const char *name) {
+    Log::warning("Command", "kept_command_ignored", {{"command", name}});
+    const std::string topic = config.mqttTopic + MQTT_SUB;
+    if (!mqtt.clearRetained(topic))
+        Log::warning("MQTT", "clear_failed", {{"topic", topic}});
+}
+
 // Commands wait in arrival order and run one per BLE session (see startNextCommand).
 // A command identical to the newest waiting one is coalesced into it: a repeated
-// lock, unlock, open, status or pair has nothing new to say. A toggle is never
-// coalesced, because two toggles must cancel each other out.
+// lock, unlock, open, status or pair has nothing new to say.
+// Two toggles cancel each other out. That happens here, before the first one runs: otherwise the
+// second could expire after it, and the door would stay where nobody wanted it. A status request
+// takes their place, so that the owner still gets an answer.
 void Bridge::enqueueCommand(char command) {
-    if (command != COMMAND_TOGGLE && !pendingCommands.empty() && pendingCommands.back() == command) {
+    const uint32_t now = clock.millis();
+    if (command != COMMAND_TOGGLE && !pendingCommands.empty() && pendingCommands.back().command == command) {
+        pendingCommands.back().receivedAt = now;
         Log::info("Command", "command_merged", {{"command", commandName(command)}});
         return;
     }
-    pendingCommands.push_back(command);
+    if (command == COMMAND_TOGGLE) {
+        auto newest = pendingCommands.rbegin();
+        while (newest != pendingCommands.rend() && !movesTheLock(newest->command))
+            ++newest;
+        if (newest != pendingCommands.rend() && newest->command == COMMAND_TOGGLE) {
+            if (&*newest == &pendingCommands.front())
+                toggleAskedForStatus = false;
+            *newest = {COMMAND_STATUS, now};
+            Log::info("Command", "toggles_cancelled");
+            return;
+        }
+    }
+    pendingCommands.push_back({command, now});
+}
+
+void Bridge::logDropped(const PendingCommand &dropped, const char *reason) {
+    Log::warning("Command", "command_dropped",
+                 {{"command", commandName(dropped.command)},
+                  {"reason", reason},
+                  {"age_s", (clock.millis() - dropped.receivedAt) / 1000}});
+}
+
+// The owner no longer expects the door to move. A toggle right behind a dropped command goes too: it
+// was meant for the state which that command would have left.
+bool Bridge::dropNextCommandWhenTooOld() {
+    const PendingCommand next = pendingCommands.front();
+    if (!movesTheLock(next.command) || clock.millis() - next.receivedAt <= COMMAND_MAX_AGE_MS)
+        return false;
+    logDropped(next, "too_old");
+    pendingCommands.pop_front();
+    toggleAskedForStatus = false;
+    for (auto it = pendingCommands.begin(); it != pendingCommands.end(); ++it) {
+        if (!movesTheLock(it->command))
+            continue;
+        if (it->command == COMMAND_TOGGLE) {
+            logDropped(*it, "followed_a_dropped_command");
+            pendingCommands.erase(it);
+        }
+        break;
+    }
+    return true;
 }
 
 // ---[MQTTpublish]-------------------------------------------------------------
@@ -428,26 +499,21 @@ void Bridge::restartWhenBleStackIsUnusable() {
 }
 
 void Bridge::startNextCommand() {
-    char command = pendingCommands.front();
-
     // A toggle needs to know the lock state. If it is not known, a status session runs first
     // and the toggle follows right after it. If the lock still does not tell (it is moving or
     // out of reach), the toggle ends here: that status session already published the outcome.
-    if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
-        if (toggleAskedForStatus) {
-            toggleAskedForStatus = false;
-            pendingCommands.pop_front();
-            Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
-            return;
-        }
-        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
-        toggleAskedForStatus = true;
-        command = COMMAND_STATUS;
-    } else if (command == COMMAND_TOGGLE) {
+    if (toggleAskedForStatus && !isKnownLockState(status)) {
         toggleAskedForStatus = false;
+        pendingCommands.pop_front();
+        Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
+        return;
     }
+    if (dropNextCommandWhenTooOld())
+        return;
+    toggleAskedForStatus = pendingCommands.front().command == COMMAND_TOGGLE && !isKnownLockState(status);
+    if (toggleAskedForStatus)
+        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
 
-    // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
     publish(MQTT_SUB, COMMAND_RESET);
 
     Log::debug("BLE", "radio_on");
@@ -456,9 +522,11 @@ void Bridge::startNextCommand() {
     pause(200);
 
     // Nothing may come between the last read and WiFi off. The command stays in the queue until then, so
-    // that a repeated "open" is merged with it and does not open the door again after the session.
+    // that a repeated "open" is merged with it and does not open the door again after the session, and
+    // a second toggle can still cancel the first.
     readArrivedCommands();
     setWifi(false);
+    const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     if (!toggleAskedForStatus) // otherwise the toggle still has to run
         pendingCommands.pop_front();
 

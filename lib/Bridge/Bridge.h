@@ -15,8 +15,9 @@ struct BridgeConfig {
 
 // MQTT <-> Smart Lock bridge: takes commands from MQTT, switches WiFi off while
 // it talks to the lock over BLE, then reconnects and publishes the result.
-// Every command received runs, in arrival order, in a BLE session of its own;
-// its result is published before the next one starts.
+// The commands received run in arrival order, each in a BLE session of its own;
+// its result is published before the next one starts. The door never moves because
+// of an old command: see onMqttMessage and dropNextCommandWhenTooOld.
 class Bridge {
 public:
     Bridge(BridgeConfig config, WifiConnection &wifi, MqttConnection &mqtt, BleRadio &bleRadio,
@@ -24,7 +25,8 @@ public:
 
     void begin();
     void loop();
-    void onMqttMessage(const std::string &payload);
+    // kept: the broker had stored the message and sent it because of the subscription.
+    void onMqttMessage(const std::string &payload, bool kept = false);
 
 private:
     void pause(uint32_t ms);
@@ -36,7 +38,9 @@ private:
     int wifiSignalQuality();
     bool publish(const std::string &topicSuffix, const std::string &message); // false when refused
     void publishState();
+    void ignoreKeptCommand(const char *name);
     void enqueueCommand(char command);
+    bool dropNextCommandWhenTooOld();
     void startNextCommand();
     void finishCommandWhenAnswered();
     void readArrivedCommands();
@@ -59,8 +63,14 @@ private:
     eQ3 &keyble;
     LogDelivery &logDelivery;
 
+    struct PendingCommand {
+        char command;
+        uint32_t receivedAt; // or last repeated
+    };
+    void logDropped(const PendingCommand &dropped, const char *reason);
+
     // Commands received but not yet run, oldest first. Each runs in its own BLE session.
-    std::deque<char> pendingCommands;
+    std::deque<PendingCommand> pendingCommands;
     bool wifiActive = false;
     bool statusUpdated = false;
     bool waitForAnswer = false;
