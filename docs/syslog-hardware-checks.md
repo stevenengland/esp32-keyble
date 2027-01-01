@@ -321,7 +321,12 @@ result is a repeated batch, not a loss.
 
 - No close was believed at first. When `recv()` returns 0, lwIP keeps `ENOTCONN`
   as the socket's error, and `SO_ERROR` reports a kept error before the state of
-  the connection. The client now reads it away and then looks for a reset.
+  the connection. The client no longer asks `SO_ERROR` at this point.
+- A review found afterwards that a reset right behind a close was lost: once
+  `recv()` has reached the end of the stream, lwIP closes the connection in full
+  and drops its error callback. The client now waits 50 ms before each read, not
+  after the last one, so that `recv()` itself reports the reset. All results above
+  were measured before this change, which has not run on the board.
 - A socket of the board's own stack that closes with unread data ends with a
   normal close, not a reset, so the client takes it as read. The two peers that
   close without reading therefore reset the connection here, as a receiver on

@@ -4,11 +4,10 @@
 #include <errno.h>
 #include <string.h>
 #include <lwip/sockets.h>
-#include "EndOfStream.h"
+#include "ReceiverClose.h"
 
 namespace {
-// A receiver that closed without reading answers our bytes with a reset. It can
-// arrive just after the close, so that close alone is not believed yet.
+// How long each read is held back, for a reset that comes right behind a close.
 const uint32_t LATE_RESET_WAIT_MS = 50;
 
 enum class Ready { ToRead, ToWrite };
@@ -79,18 +78,21 @@ bool Esp32SyslogConnection::waitForReceiverToClose(uint32_t timeoutMs) {
     const uint32_t deadline = millis() + timeoutMs;
     if (shutdown(fd, SHUT_WR) != 0)
         return false;
-    char unused[64];
-    int count;
-    do {
-        if (!waitUntil(Ready::ToRead, fd, deadline))
-            return false;
-        count = recv(fd, unused, sizeof(unused), 0);
-    } while (count > 0 || (count < 0 && wouldBlock()));
-    if (count != 0)
-        return false;
-    const uint32_t left = leftUntil(deadline);
-    delay(left < LATE_RESET_WAIT_MS ? left : LATE_RESET_WAIT_MS);
-    return !wasResetAfterEndOfStream([this] { return takeError(fd); });
+    return closesWithoutReset(
+        [this, deadline] { return waitUntil(Ready::ToRead, fd, deadline); },
+        [deadline] {
+            const uint32_t left = leftUntil(deadline);
+            delay(left < LATE_RESET_WAIT_MS ? left : LATE_RESET_WAIT_MS);
+        },
+        [this] {
+            char unused[64];
+            const int count = recv(fd, unused, sizeof(unused), 0);
+            if (count > 0)
+                return Received::Data;
+            if (count == 0)
+                return Received::EndOfStream;
+            return wouldBlock() ? Received::Nothing : Received::Failure;
+        });
 }
 
 void Esp32SyslogConnection::close() {

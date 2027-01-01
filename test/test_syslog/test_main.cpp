@@ -1,13 +1,12 @@
-#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <unity.h>
 #include <vector>
-#include "EndOfStream.h"
 #include "FakeClock.h"
 #include "FakeSyslogNetwork.h"
 #include "Log.h"
+#include "ReceiverClose.h"
 #include "Syslog.h"
 #include "SyslogSettings.h"
 
@@ -96,15 +95,29 @@ std::string compileSettingsWith(const std::string &macros) {
         output += part;
     return pclose(compiler) == 0 ? "" : output;
 }
-// A socket's error as lwIP reports it: a stored one is handed out first, and reading clears it.
-// Without a stored one, the state of the connection is reported.
-struct LwipSocketError {
-    int stored;     // left by the last socket call
-    int connection; // what happened to the connection itself
-    int take() {
-        const int error = stored != 0 ? stored : connection;
-        stored = 0;
-        return error;
+// A receiver that closes, and may answer the bridge's bytes with a reset right after that, as lwIP
+// shows it: a read reports the reset only when it has arrived by then. A read that has reached the
+// end of the stream closes the connection in full, and a later reset leaves no trace.
+struct ClosingReceiver {
+    static const int NEVER = -1;
+
+    int dataReads;    // how often it sends something before it closes
+    bool closes;
+    int resetAfterMs; // after the close
+
+    FakeClock clock{};
+    uint32_t closedAt = clock.millis();
+
+    bool waitToRead() { return dataReads > 0 || closes; }
+    void holdBack() { clock.advance(50); }
+
+    Received receive() {
+        if (dataReads > 0) {
+            dataReads--;
+            return Received::Data;
+        }
+        const bool reset = resetAfterMs != NEVER && clock.millis() - closedAt >= static_cast<uint32_t>(resetAfterMs);
+        return reset ? Received::Failure : Received::EndOfStream;
     }
 };
 } // namespace
@@ -573,20 +586,27 @@ void test_a_whole_attempt_takes_at_most_2_seconds() {
     }
 }
 
-void test_a_close_counts_unless_a_reset_followed_the_end_of_the_stream() {
-    // Given what lwIP holds once recv() has reached the end of the stream
+void test_a_close_counts_only_without_a_reset_right_behind_it() {
+    // Given receivers that close at once, send something first, or never close
     struct {
-        int connection;
-        bool wasReset;
-    } cases[] = {{0, false}, {ENOTCONN, false}, {ECONNRESET, true}, {ECONNABORTED, true}};
+        int dataReads;
+        bool closes;
+        int resetAfterMs;
+        bool counts;
+    } cases[] = {{0, true, ClosingReceiver::NEVER, true},
+                 {2, true, ClosingReceiver::NEVER, true},
+                 {0, true, 0, false},
+                 {0, true, 20, false},
+                 {0, false, ClosingReceiver::NEVER, false}};
     for (const auto &expected : cases) {
-        LwipSocketError socket{ENOTCONN, expected.connection};
+        ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs};
 
-        // When the close is judged
-        const bool wasReset = wasResetAfterEndOfStream([&] { return socket.take(); });
+        // When the bridge waits for the close
+        const bool counts = closesWithoutReset([&] { return receiver.waitToRead(); }, [&] { receiver.holdBack(); },
+                                               [&] { return receiver.receive(); });
 
-        // Then only a reset or an abort speaks against it
-        TEST_ASSERT_EQUAL(expected.wasReset, wasReset);
+        // Then only a close without a reset is a confirmation
+        TEST_ASSERT_EQUAL_MESSAGE(expected.counts, counts, std::to_string(expected.resetAfterMs).c_str());
     }
 }
 
@@ -900,7 +920,7 @@ int main() {
     RUN_TEST(test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted);
     RUN_TEST(test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success);
     RUN_TEST(test_a_whole_attempt_takes_at_most_2_seconds);
-    RUN_TEST(test_a_close_counts_unless_a_reset_followed_the_end_of_the_stream);
+    RUN_TEST(test_a_close_counts_only_without_a_reset_right_behind_it);
     RUN_TEST(test_an_ip_address_needs_no_lookup);
     RUN_TEST(test_text_that_is_no_ip_address_is_looked_up_as_a_name);
     RUN_TEST(test_a_name_is_looked_up_without_waiting_and_its_address_is_used);
