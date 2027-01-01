@@ -8,18 +8,22 @@ const size_t LogBuffer::MAX_LINE_BYTES;
 
 // A record in the ring is this header and behind it the text. It can start at any
 // offset and wrap at the end of the ring, so it is always copied, never pointed to.
+// Without padding, so that its checksum covers every byte.
 struct LogBuffer::Header {
-    uint16_t length; // of the text
-    Log::Level level;
-    uint32_t seq;
     uint64_t uptimeMs;
+    uint32_t seq;
+    uint32_t length; // of the text
+    uint32_t level;
+    uint32_t checksum; // over the text and then over the fields before this one
 };
 
 namespace {
 const uint32_t STATE_VERSION = 1; // raise it when State or Header changes
 
-uint32_t fnv1a(const void *data, size_t length) {
-    uint32_t hash = 2166136261u;
+const uint32_t FNV_START = 2166136261u;
+
+// FNV-1a; `hash` is the result so far, to go on with more data.
+uint32_t fnv1a(const void *data, size_t length, uint32_t hash = FNV_START) {
     for (size_t i = 0; i < length; i++)
         hash = (hash ^ static_cast<const uint8_t *>(data)[i]) * 16777619u;
     return hash;
@@ -44,8 +48,11 @@ void copyOut(const uint8_t *ring, size_t ringSize, size_t at, void *data, size_t
 LogBuffer::LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines)
     : copies(static_cast<State *>(memory)), ring(static_cast<uint8_t *>(memory) + COPIES * sizeof(State)),
       ringSize(size - COPIES * sizeof(State)), clock(clock) {
-    if (oldLines == OldLines::Keep && restore())
+    if (oldLines == OldLines::Keep && restore()) {
+        dropDamagedLines();
+        commit();
         return;
+    }
     // Or an old copy with a higher number would win at the next start.
     memset(memory, 0, COPIES * sizeof(State));
     state = State{STATE_VERSION, 0, 0, 1, 1, 1, 0, 0};
@@ -68,6 +75,51 @@ bool LogBuffer::restore() {
     if (newest)
         state = *newest;
     return newest != nullptr;
+}
+
+uint32_t LogBuffer::checksumOf(const Header &header, uint32_t textChecksum) {
+    return fnv1a(&header, offsetof(Header, checksum), textChecksum);
+}
+
+uint32_t LogBuffer::textChecksumInRing(size_t at, size_t length) const {
+    at %= ringSize;
+    const size_t first = std::min(length, ringSize - at);
+    return fnv1a(ring, length - first, fnv1a(ring + at, first));
+}
+
+// Trusts no byte of the records. A damaged line goes with all older ones, so that the kept lines
+// have no gap inside and the newest ones, which explain a crash, survive. When the lengths do not
+// lead to the end, all lines go. The numbers then show the loss.
+void LogBuffer::dropDamagedLines() {
+    size_t offset = 0;   // of the record to check, behind the oldest one
+    size_t keepFrom = 0; // behind the last damaged record
+    uint32_t keepSeq = state.oldestSeq;
+    uint32_t seq = state.oldestSeq;
+    Header header;
+    while (offset < state.used) {
+        copyOut(ring, ringSize, state.start + offset, &header, sizeof(header));
+        const size_t size = sizeof(header) + header.length;
+        if (header.length > MAX_LINE_BYTES || size > state.used - offset)
+            break;
+        const uint32_t textChecksum = textChecksumInRing(state.start + offset + sizeof(header), header.length);
+        const bool isIntact = header.level <= static_cast<uint32_t>(Log::Level::Debug) && header.seq == seq &&
+                              header.checksum == checksumOf(header, textChecksum);
+        offset += size;
+        seq++;
+        if (!isIntact) {
+            keepFrom = offset;
+            keepSeq = seq;
+        }
+    }
+    if (offset != state.used || seq != state.nextSeq) {
+        state.start = 0;
+        state.used = 0;
+        state.oldestSeq = state.nextSeq;
+        return;
+    }
+    state.start = (state.start + keepFrom) % ringSize;
+    state.used -= keepFrom;
+    state.oldestSeq = keepSeq;
 }
 
 // Writes the state over the older copy, so that a crash in the middle leaves the newer one.
@@ -104,15 +156,17 @@ uint64_t LogBuffer::followedMillis() {
 }
 
 void LogBuffer::append(Log::Level level, const std::string &text) {
-    const uint16_t length = static_cast<uint16_t>(std::min(text.size(), MAX_LINE_BYTES));
+    const uint32_t length = static_cast<uint32_t>(std::min(text.size(), MAX_LINE_BYTES));
     const size_t size = sizeof(Header) + length;
+    const uint32_t textChecksum = fnv1a(text.data(), length); // before the lock, to keep it short
     MutexLock lock(mutex, UINT32_MAX);
     if (state.used + size > ringSize) {
         while (state.used + size > ringSize)
             removeOldest();
         commit(); // before their bytes are overwritten
     }
-    const Header header = {length, level, state.nextSeq, followedMillis()};
+    Header header = {followedMillis(), state.nextSeq, length, static_cast<uint32_t>(level), 0};
+    header.checksum = checksumOf(header, textChecksum);
     const size_t at = state.start + state.used;
     copyIn(ring, ringSize, at, &header, sizeof(header));
     copyIn(ring, ringSize, at + sizeof(header), text.data(), length);
@@ -136,7 +190,7 @@ bool LogBuffer::read(uint32_t seq, Line &line) {
             continue;
         line.text.resize(header.length);
         copyOut(ring, ringSize, state.start + offset + sizeof(header), &line.text[0], header.length);
-        line.level = header.level;
+        line.level = static_cast<Log::Level>(header.level);
         line.seq = header.seq;
         line.uptimeMs = header.uptimeMs;
         return true;

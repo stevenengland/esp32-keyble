@@ -65,6 +65,9 @@ private:
 
     static uint32_t checksumOf(const State &state);
     bool restore();
+    void dropDamagedLines();
+    uint32_t textChecksumInRing(size_t at, size_t length) const;
+    static uint32_t checksumOf(const Header &header, uint32_t textChecksum);
     void commit();
     void removeOldest();
     void removeUpTo(uint32_t lastSeq);

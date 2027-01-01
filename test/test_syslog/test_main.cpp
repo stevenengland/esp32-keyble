@@ -100,6 +100,16 @@ Memory memoryAfter(const std::function<void(SyslogOnFakeNetwork &)> &run, size_t
     return net.memory;
 }
 
+const std::ptrdiff_t RECORD_HEADER_BYTES = 24; // in front of the text of each line
+
+// Where the text of the line n=<n> starts in the memory.
+Memory::iterator findLine(Memory &memory, int n) {
+    const std::string text = "level=info area=Log event=test_line n=" + Log::decimal(n);
+    const Memory::iterator at = std::search(memory.begin(), memory.end(), text.begin(), text.end());
+    TEST_ASSERT_TRUE_MESSAGE(at != memory.end(), "the line is not in the memory");
+    return at;
+}
+
 const IpAddress FOUND_ADDRESS = {{198, 51, 100, 7}};
 
 // What the compiler says about the settings header with these macros; empty when it accepts them.
@@ -1016,6 +1026,101 @@ void test_an_append_that_a_crash_interrupts_leaves_the_lines_before_or_after_it(
     }
 }
 
+void test_a_damaged_line_is_dropped_with_the_older_ones_and_the_newer_ones_arrive() {
+    // Given five unsent lines, and one changed letter in the third
+    Memory left = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 5); });
+    *findLine(left, 3) ^= 0x01;
+
+    // When the bridge starts again and delivers
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+
+    // Then the loss is counted and the lines after the damaged one are unchanged
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(3, lines.size());
+    TEST_ASSERT_EQUAL(3, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_TRUE(contains(lines.at(1), " n=4 uptime=1.000 seq=4"));
+    TEST_ASSERT_TRUE(contains(lines.at(2), " n=5 uptime=1.000 seq=5"));
+}
+
+void test_a_damaged_record_header_costs_lines_but_never_a_wrong_one_or_a_number() {
+    const Memory intact = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 5); });
+    for (size_t before = 1; before <= RECORD_HEADER_BYTES; before++) {
+        // Given a changed byte somewhere in the header of the third line
+        Memory left = intact;
+        *(findLine(left, 3) - before) ^= 0xFF;
+
+        // When the bridge starts again, logs a line and delivers
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+        net.logLines(6, 6);
+        net.syslog.deliver();
+
+        // Then the third line is gone with some others, they are counted, and the new line has the next number
+        const std::vector<std::string> lines = net.receiver.linesOf(0);
+        const uint32_t dropped = droppedCountOf(lines.at(0));
+        TEST_ASSERT_TRUE(dropped >= 3 && dropped <= 5);
+        TEST_ASSERT_EQUAL(6 - dropped, lines.size() - 1);
+        for (size_t i = 1; i < lines.size(); i++) {
+            const std::string number = Log::decimal(dropped + i);
+            TEST_ASSERT_TRUE(contains(lines.at(i), " n=" + number + " uptime=1.000 seq=" + number));
+        }
+    }
+}
+
+void test_memory_without_a_valid_state_is_an_empty_start() {
+    // Given memory that was never written, that holds no valid state in front of good lines, or that
+    // comes from a build with a larger buffer
+    Memory zeros, ones;
+    zeros.fill(0);
+    ones.fill(0xFF);
+    Memory lostState = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 3); }, SMALL_BUFFER_BYTES);
+    std::fill_n(lostState.begin(), 64, 0xAA);
+    const Memory largerBuffer = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 60); });
+
+    for (const Memory &left : {zeros, ones, lostState, largerBuffer}) {
+        // When the bridge starts after a crash and logs a line
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep, Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+        net.logLines(7, 7);
+        net.syslog.deliver();
+
+        // Then only that line arrives, with number 1
+        const std::vector<std::string> lines = net.receiver.linesOf(0);
+        TEST_ASSERT_EQUAL(1, lines.size());
+        TEST_ASSERT_TRUE(contains(lines.at(0), " n=7 uptime=1.000 seq=1"));
+    }
+}
+
+void test_no_damage_stops_the_start_or_lets_a_changed_line_through() {
+    // Given a full buffer, and random changes that are the same in every run
+    const Memory intact = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 40); }, SMALL_BUFFER_BYTES);
+    std::mt19937 random(34);
+    for (int round = 0; round < 3000; round++) {
+        Memory left = intact;
+        const bool isNoise = round % 10 == 0;
+        const size_t changes = isNoise ? SMALL_BUFFER_BYTES : 1 + random() % 8;
+        for (size_t i = 0; i < changes; i++)
+            left[isNoise ? i : random() % SMALL_BUFFER_BYTES] = static_cast<uint8_t>(random());
+
+        // When the bridge starts after a crash, logs more than fits and delivers
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep, Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+        net.syslog.deliver();
+        net.logLines(101, 140);
+        net.deliverAfter(SECOND_MS);
+
+        // Then the newest line arrives, and every line is one that was logged
+        TEST_ASSERT_TRUE(contains(net.receiver.linesOf(net.receiver.batches.size() - 1).back(), " n=140 "));
+        for (size_t batch = 0; batch < net.receiver.batches.size(); batch++)
+            for (const std::string &line : net.receiver.linesOf(batch)) {
+                if (contains(line, "event=lines_dropped"))
+                    continue;
+                const std::string start = "level=info area=Log event=test_line n=";
+                TEST_ASSERT_EQUAL(0, line.find(start));
+                const unsigned long n = std::stoul(line.substr(start.size()));
+                TEST_ASSERT_TRUE((n >= 1 && n <= 40 && n == seqOf(line)) || (n >= 101 && n <= 140));
+            }
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -1064,5 +1169,9 @@ int main() {
     RUN_TEST(test_lines_that_arrived_before_a_restart_are_neither_sent_again_nor_reported_as_dropped);
     RUN_TEST(test_after_a_power_on_the_buffer_is_empty_and_the_numbers_start_again);
     RUN_TEST(test_an_append_that_a_crash_interrupts_leaves_the_lines_before_or_after_it);
+    RUN_TEST(test_a_damaged_line_is_dropped_with_the_older_ones_and_the_newer_ones_arrive);
+    RUN_TEST(test_a_damaged_record_header_costs_lines_but_never_a_wrong_one_or_a_number);
+    RUN_TEST(test_memory_without_a_valid_state_is_an_empty_start);
+    RUN_TEST(test_no_damage_stops_the_start_or_lets_a_changed_line_through);
     return UNITY_END();
 }
