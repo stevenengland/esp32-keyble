@@ -198,7 +198,6 @@ void Syslog::succeeded() {
 
 Syslog::Batch Syslog::nextBatch() {
     Batch batch = {std::string(), 0};
-    batch.messages.reserve(SYSLOG_BATCH_BYTES);
     LogBuffer::Line line;
     const uint32_t expected = buffer.nextToDeliver();
     for (uint32_t seq = expected; buffer.read(seq, line); seq = line.seq + 1) {
@@ -220,6 +219,9 @@ Syslog::Batch Syslog::nextBatch() {
                       message;
         if (batch.messages.size() + message.size() > SYSLOG_BATCH_BYTES)
             break;
+        // Not reserved before: the idle bridge asks every second, and a failed allocation aborts.
+        if (isFirst)
+            batch.messages.reserve(SYSLOG_BATCH_BYTES);
         batch.messages += message;
         batch.lastSeq = line.seq;
     }
