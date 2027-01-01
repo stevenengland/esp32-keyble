@@ -117,11 +117,11 @@ started, shows the true spacing. `seq`, the number of the line, is the order.
 
 | `reason` of `delivery_failed` | Meaning |
 |---|---|
-| `lookup_failed` | The host name has no address. |
+| `lookup_failed` | The lookup gave no address: the name is unknown, or no name server is set or answers. |
 | `lookup_timeout` | The name server did not answer within 5 seconds. |
 | `connect_failed` | No TCP connection to the server and port. |
 | `write_failed` | The connection broke before everything was sent. |
-| `not_confirmed` | Everything was sent, but the receiver did not close the connection properly. |
+| `not_confirmed` | The lines were handed to the network stack, but the receiver did not close the connection properly in time. The receiver or the network path can be the cause. |
 
 #### Following a session in Loki
 
