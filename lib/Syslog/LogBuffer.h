@@ -15,7 +15,9 @@
 //
 // A restart keeps the lines and their numbers when the block is not cleared. The
 // clock starts again, so a kept line carries the uptime of the start that logged
-// it. A crash in the middle of a change leaves the state before or after it.
+// it. A crash in the middle of a change leaves the state before or after it. An
+// append into a full block is two changes: the oldest lines make room, then the
+// new line comes.
 class LogBuffer {
 public:
     struct Line {
