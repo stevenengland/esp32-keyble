@@ -39,6 +39,7 @@ private:
     void enqueueCommand(char command);
     void startNextCommand();
     void finishCommandWhenAnswered();
+    void readArrivedCommands();
     bool commandMayWait();
     bool waitForLogServerAddress();
     void deliverLogWhenIdle();

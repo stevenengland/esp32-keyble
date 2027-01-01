@@ -37,7 +37,7 @@ const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 const uint32_t LOG_DELIVERY_INTERVAL_MS = 1000; // while idle
 const uint32_t LOG_ADDRESS_WAIT_MS = 2000;      // at boot, for the log server's address
 const uint32_t LOG_ADDRESS_CHECK_INTERVAL_MS = 100;
-const int MQTT_READS_BEFORE_DELIVERY = 10; // packets; bounds one pass under a busy command topic
+const int MQTT_READS_PER_PASS = 10; // packets; bounds one pass under a busy command topic
 
 // A BLE link closes within the supervision timeout (4 s) when the lock is out of reach.
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
@@ -126,10 +126,17 @@ bool Bridge::waitForBleLinkToClose() {
     return true;
 }
 
+// Reads all commands that wait in the connection. What is unread when WiFi goes off is lost: the broker
+// does not send it again.
+void Bridge::readArrivedCommands() {
+    for (int reads = 0; reads < MQTT_READS_PER_PASS && mqtt.hasUnreadData(); reads++)
+        mqtt.loop();
+}
+
 // A command can wait unread in the connection. True when one waits, or when there is still more to
 // read than one pass takes.
 bool Bridge::commandMayWait() {
-    for (int reads = 0; reads < MQTT_READS_BEFORE_DELIVERY && pendingCommands.empty() && mqtt.hasUnreadData(); reads++)
+    for (int reads = 0; reads < MQTT_READS_PER_PASS && pendingCommands.empty() && mqtt.hasUnreadData(); reads++)
         mqtt.loop();
     return !pendingCommands.empty() || mqtt.hasUnreadData();
 }
@@ -348,6 +355,8 @@ void Bridge::begin() {
     if (waitForLogServerAddress())
         deliverLogIfNoCommandWaits();
 
+    // A command that arrived during the wait or the delivery runs before the status request.
+    readArrivedCommands();
     // get lockstatus on boot
     enqueueCommand(COMMAND_STATUS);
 }
@@ -388,8 +397,10 @@ void Bridge::loop() {
         }
     }
     // One command per BLE session, and only once the previous result is published.
-    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated)
+    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated) {
+        readArrivedCommands(); // the session switches WiFi off
         startNextCommand();
+    }
 
     if (waitForAnswer)
         finishCommandWhenAnswered();
