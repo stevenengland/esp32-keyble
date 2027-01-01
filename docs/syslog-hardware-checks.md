@@ -230,6 +230,63 @@ char text[128] = "";
 int code = secure.lastError(text, sizeof(text));
 ```
 
+## Delivery by the finished client
+
+The finished client was checked on the board with the lock in range.
+
+### How
+
+- The test firmware was a throwaway copy of the bridge that ignores all MQTT
+  messages and has the calls that open, unlock, lock and toggle removed. Only the
+  status was requested, over USB.
+- It searched every line above `trace`, and every message it sent or would have
+  sent, for the WiFi password, the MQTT user and password and both lock keys, as
+  they are and as the log escapes them.
+- Without a connection: the messages were built and printed, not sent.
+- With a receiver on the board itself, at `localhost`, which takes one connection
+  at a time and misbehaves on some of them.
+- With a documentation address that does not answer.
+
+### Credentials and raw lock data
+
+Nothing was found, in a normal run (140 lines checked) and in a run with a lock
+that does not exist, a broker without TLS and a WiFi network that does not exist
+(40 lines checked). All five credentials were searched; none was empty or too
+short to search.
+
+### Receiver on the board
+
+| Case | Expected | Seen |
+|---|---|---|
+| Receiver starts after the first failure | `delivery_failed`, later `delivery_restored`, no line lost | as expected, `reason=connect_failed`, the first line received has `seq=1` |
+| Lines of the status sessions, also those written without WiFi | the same as on serial, complete, in order, with their levels | 115 of 115 lines at info and above, no number missing |
+| Receiver reads and closes | confirmed | confirmed every time |
+| Receiver resets the connection at once, or after a while without reading | not confirmed, sent again | as expected |
+| Receiver never reads, or reads and never closes | not confirmed after 2 seconds, sent again | as expected; a status request afterwards completed |
+| Three tries without a close | batch dropped, one `lines_dropped` | as expected, although the receiver had read the lines |
+
+Address that does not answer: every attempt ended with `reason=connect_failed`
+after 1001 ms, and the status requests completed. A name with a well-known public
+address was looked up correctly, and a name under `.invalid` failed.
+
+- Longest attempt: 2001 ms, the 2000 ms limit and 1 ms of measurement.
+- Confirmed deliveries took 59 / 61 / 418 ms (minimum / median / maximum). This
+  includes 50 ms of waiting for a late reset, and for the large batches the time
+  the receiver on the board needed to print them.
+- A task with a 2 KB stack logged the longest line without a crash, with 1076
+  bytes of stack to spare (1008 in the lowest run).
+
+### What the board showed and the native tests could not
+
+- No close was believed at first. When `recv()` returns 0, lwIP keeps `ENOTCONN`
+  as the socket's error, and `SO_ERROR` reports a kept error before the state of
+  the connection. The client now reads it away and then looks for a reset.
+- A socket of the board's own stack that closes with unread data ends with a
+  normal close, not a reset, so the client takes it as read. The two peers that
+  close without reading therefore reset the connection here, as a receiver on
+  another system does. A receiver that closes normally without having read is
+  not something the bridge can see.
+
 ## Not measured
 
 - **Lowest free heap over a full status session**, with the lock connected. The
