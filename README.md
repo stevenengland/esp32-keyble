@@ -108,7 +108,10 @@ started, shows the true spacing. A line from before a restart carries the
 - After a software restart, a crash or a watchdog reset the bridge first sends
   the lines it could not send before. `seq` goes on and `uptime` starts again.
   `event=started reset_reason=<reason>` is the border between the old and the
-  new lines.
+  new lines. It is a warning after a crash or a watchdog reset and an info line
+  after a software restart, so at level `warning` it is missing after a software
+  restart, and at level `error` always. `uptime` starting again shows the border
+  then.
 - The waiting lines are kept in RAM only. A power cut loses them, and `seq`
   starts again at 1. The same happens when the board is flashed over its USB
   serial adapter, when a new firmware has another buffer layout, and when the
