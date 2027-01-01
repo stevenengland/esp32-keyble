@@ -60,11 +60,20 @@ Syslog::Batch Syslog::nextBatch() {
     Batch batch = {std::string(), 0};
     batch.messages.reserve(SYSLOG_BATCH_BYTES);
     LogBuffer::Line line;
-    for (uint32_t seq = buffer.nextToDeliver(); buffer.read(seq, line); seq = line.seq + 1) {
-        const std::string message = frame(line.level, line.text, line.uptimeMs, line.seq);
+    const uint32_t expected = buffer.nextToDeliver();
+    for (uint32_t seq = expected; buffer.read(seq, line); seq = line.seq + 1) {
+        const bool isFirst = batch.messages.empty();
         // Lines evicted since the last read end the batch: the gap has to be seen.
-        const bool follows = batch.messages.empty() || line.seq == seq;
-        if (!follows || batch.messages.size() + message.size() > SYSLOG_BATCH_BYTES)
+        if (!isFirst && line.seq != seq)
+            break;
+        std::string message = frame(line.level, line.text, line.uptimeMs, line.seq);
+        // The warning stands in the place of the last lost line. At level error it is not sent.
+        if (isFirst && line.seq > expected && config.level >= Log::Level::Warning)
+            message = frame(Log::Level::Warning,
+                            "level=warning area=Log event=lines_dropped count=" + Log::decimal(line.seq - expected),
+                            line.uptimeMs, line.seq - 1) +
+                      message;
+        if (batch.messages.size() + message.size() > SYSLOG_BATCH_BYTES)
             break;
         batch.messages += message;
         batch.lastSeq = line.seq;

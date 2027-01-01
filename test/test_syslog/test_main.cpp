@@ -65,6 +65,17 @@ uint32_t seqOf(const std::string &line) {
     TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "line without a number");
     return std::stoul(line.substr(at + name.size()));
 }
+
+// Memory for about 17 test lines.
+const size_t SMALL_BUFFER_BYTES = 1024;
+
+// The value of count= in a lines_dropped line.
+uint32_t droppedCountOf(const std::string &line) {
+    const std::string name = " event=lines_dropped count=";
+    const size_t at = line.find(name);
+    TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "no lines_dropped line");
+    return std::stoul(line.substr(at + name.size()));
+}
 } // namespace
 
 void setUp() {}
@@ -236,6 +247,107 @@ void test_a_line_appended_while_a_batch_is_written_is_sent_next() {
     TEST_ASSERT_TRUE(contains(lines.at(0), "n=2 "));
 }
 
+void test_overflow_drops_the_oldest_lines_and_sends_one_warning_with_their_number() {
+    // Given more lines than the buffer holds
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+    net.logLines(1, 40);
+
+    // When the rest is delivered
+    net.syslog.deliver();
+
+    // Then a warning comes first, in the place of the last dropped line
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    const uint32_t dropped = droppedCountOf(lines.at(0));
+    TEST_ASSERT_GREATER_THAN(0, dropped);
+    TEST_ASSERT_EQUAL(0, lines.at(0).find("level=warning area=Log event=lines_dropped count="));
+    TEST_ASSERT_EQUAL(0, net.receiver.messagesOf(0)[0].find("<132>1 "));
+    TEST_ASSERT_EQUAL(dropped, seqOf(lines.at(0)));
+
+    // And the newest lines follow without a gap
+    for (size_t i = 1; i < lines.size(); i++)
+        TEST_ASSERT_EQUAL(dropped + i, seqOf(lines.at(i)));
+    TEST_ASSERT_EQUAL(40, seqOf(lines.back()));
+
+    // And the warning is not repeated once it has arrived
+    net.logLines(41, 41);
+    net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_EQUAL(1, net.receiver.linesOf(1).size());
+}
+
+void test_lines_evicted_while_their_batch_is_sent_are_not_lost() {
+    // Given that 20 lines are more than fit, and that at most 5 of them have to go
+    {
+        SyslogOnFakeNetwork full(Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+        full.logLines(1, 20);
+        full.syslog.deliver();
+        TEST_ASSERT_LESS_OR_EQUAL(5, droppedCountOf(full.receiver.linesOf(0).at(0)));
+    }
+
+    // And a batch of 5 lines, with a task that logs 15 more while it is written
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+    net.logLines(1, 5);
+    net.receiver.duringWrite = [&] { net.logLines(6, 20); };
+    net.syslog.deliver();
+    net.receiver.duringWrite = nullptr;
+
+    // When the next batch is delivered
+    net.deliverAfter(SECOND_MS);
+
+    // Then it has the 15 new lines and no warning
+    const std::vector<std::string> lines = net.receiver.linesOf(1);
+    TEST_ASSERT_EQUAL(15, lines.size());
+    TEST_ASSERT_EQUAL(6, seqOf(lines.at(0)));
+}
+
+void test_lines_evicted_behind_a_batch_that_is_sent_are_counted() {
+    // Given a batch of five lines, and a task that logs far more than fits while it is written
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+    net.logLines(1, 5);
+    net.receiver.duringWrite = [&] { net.logLines(6, 60); };
+    net.syslog.deliver();
+    net.receiver.duringWrite = nullptr;
+
+    // When the next batch is delivered
+    net.deliverAfter(SECOND_MS);
+
+    // Then the warning counts the lines after the delivered batch and before the first one kept
+    const std::vector<std::string> lines = net.receiver.linesOf(1);
+    TEST_ASSERT_EQUAL(seqOf(lines.at(1)) - 1 - 5, droppedCountOf(lines.at(0)));
+    TEST_ASSERT_EQUAL(60, seqOf(lines.back()));
+}
+
+void test_at_level_error_a_loss_shows_only_as_a_gap_in_the_numbers() {
+    // Given a client that sends errors only, and more of them than fit
+    SyslogOnFakeNetwork net(Log::Level::Error, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+    for (int n = 1; n <= 40; n++)
+        Log::error("Log", "test_line", {{"n", n}});
+
+    // When the rest is delivered
+    net.syslog.deliver();
+
+    // Then no warning is sent, and the first number is not 1
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    for (const std::string &line : lines)
+        TEST_ASSERT_FALSE(contains(line, "lines_dropped"));
+    TEST_ASSERT_GREATER_THAN(1, seqOf(lines.at(0)));
+}
+
+void test_a_line_is_cut_at_512_bytes() {
+    // Given a line of exactly 512 bytes and one of 513 bytes
+    SyslogOnFakeNetwork net;
+    const std::string longest(512, 'a');
+    net.syslog.append(Log::Level::Info, longest);
+    net.syslog.append(Log::Level::Info, std::string(512, 'b') + "c");
+
+    // When they are delivered
+    net.syslog.deliver();
+
+    // Then the first is complete, the second lost its end, and both have uptime and number
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL_STRING((longest + " uptime=1.000 seq=1").c_str(), lines.at(0).c_str());
+    TEST_ASSERT_EQUAL_STRING((std::string(512, 'b') + " uptime=1.000 seq=2").c_str(), lines.at(1).c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -247,5 +359,10 @@ int main() {
     RUN_TEST(test_the_uptime_stays_right_when_no_line_is_logged_for_longer_than_the_clock_runs);
     RUN_TEST(test_appending_neither_sends_nor_logs);
     RUN_TEST(test_a_line_appended_while_a_batch_is_written_is_sent_next);
+    RUN_TEST(test_overflow_drops_the_oldest_lines_and_sends_one_warning_with_their_number);
+    RUN_TEST(test_lines_evicted_while_their_batch_is_sent_are_not_lost);
+    RUN_TEST(test_lines_evicted_behind_a_batch_that_is_sent_are_counted);
+    RUN_TEST(test_at_level_error_a_loss_shows_only_as_a_gap_in_the_numbers);
+    RUN_TEST(test_a_line_is_cut_at_512_bytes);
     return UNITY_END();
 }
