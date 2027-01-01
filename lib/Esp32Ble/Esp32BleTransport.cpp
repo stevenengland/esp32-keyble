@@ -1,8 +1,7 @@
 #include "Esp32BleTransport.h"
+#include "BleLinkLog.h"
 #include "eQ3.h"
 #include "Log.h"
-
-#include <stdio.h>
 
 namespace {
 BleTransportListener *notifyListener = nullptr;
@@ -18,24 +17,8 @@ void onScanEnded(NimBLEScanResults results) {
 const uint16_t SCAN_INTERVAL_MS = 160;
 const uint16_t SCAN_WINDOW_MS = 160;
 
-// NimBLE reports HCI error codes as 0x200 + code.
-const int HCI_ERROR_BASE = 0x200;
-
-const char *describeHciError(int reason) {
-    switch (reason - HCI_ERROR_BASE) {
-        case 0x08: return "connection timeout";
-        case 0x13: return "remote user terminated";
-        case 0x16: return "local host terminated";
-        case 0x3E: return "failed to establish";
-        default: return "see Bluetooth HCI error codes";
-    }
-}
-
-std::string describeReason(int reason) {
-    char hciCode[8];
-    snprintf(hciCode, sizeof(hciCode), "0x%02X", reason - HCI_ERROR_BASE);
-    return Log::decimal(reason) + " (HCI " + hciCode + ": " + describeHciError(reason) + ")";
-}
+// The descriptor that switches a characteristic's notifications on.
+const uint16_t NOTIFY_SWITCH_UUID = 0x2902;
 } // namespace
 
 Esp32BleTransport::Esp32BleTransport() {
@@ -62,7 +45,7 @@ void Esp32BleTransport::startScan(uint32_t durationSeconds) {
     scan->setInterval(SCAN_INTERVAL_MS);
     scan->setWindow(SCAN_WINDOW_MS);
     if (!scan->start(durationSeconds, onScanEnded, false))
-        Log::line("# BLE: scan could not be started");
+        Log::error("BLE", "scan_start_failed");
 }
 
 void Esp32BleTransport::stopScan() {
@@ -71,10 +54,11 @@ void Esp32BleTransport::stopScan() {
 
 bool Esp32BleTransport::connect(const std::string &address) {
     NimBLEClient *client = clientForNextConnection();
+    sessionCloseRequested = false; // whatever the last connection was asked does not count for this one
     ble_gap_event_listener_register(&gapListener, &Esp32BleTransport::onGapEvent, this);
     // The lock has a public address.
     if (!client->connect(NimBLEAddress(address, BLE_ADDR_PUBLIC))) {
-        Log::line("# BLE: connect failed, NimBLE error " + Log::decimal(client->getLastError()));
+        Log::warning("BLE", "connect_failed", {{"nimble_error", client->getLastError()}});
         return false;
     }
     return true;
@@ -89,16 +73,21 @@ bool Esp32BleTransport::openLockChannel() {
 
 void Esp32BleTransport::write(const std::string &fragment) {
     if (sendChar == nullptr) {
-        Log::line("# BLE: write skipped, no lock channel");
+        Log::warning("BLE", "write_failed", {{"reason", "no_lock_channel"}});
         return;
     }
     if (!sendChar->writeValue((const uint8_t *) (fragment.c_str()), 16, true))
-        Log::line("# BLE: write failed");
+        Log::warning("BLE", "write_failed", {{"reason", "write_error"}});
 }
 
 void Esp32BleTransport::disconnect() {
     if (bleClient != nullptr)
         bleClient->disconnect();
+}
+
+void Esp32BleTransport::closeAtSessionEnd() {
+    sessionCloseRequested = true; // before the call: the stack can report the end at once
+    disconnect();
 }
 
 void Esp32BleTransport::onResult(NimBLEAdvertisedDevice *advertisedDevice) {
@@ -133,7 +122,7 @@ NimBLEClient *Esp32BleTransport::clientForNextConnection() {
 // Returns false (after logging why) if any step fails; never leaves a null channel.
 bool Esp32BleTransport::discoverLockChannel() {
     if (bleClient == nullptr || !bleClient->isConnected()) {
-        Log::line("# BLE: no lock channel, link is down");
+        Log::warning("BLE", "discovery_failed", {{"reason", "link_down"}});
         return false;
     }
 
@@ -143,16 +132,25 @@ bool Esp32BleTransport::discoverLockChannel() {
         sendChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
         recvChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_READ));  // read buffer characteristic
     }
-    bool subscribed = sendChar != nullptr && recvChar != nullptr &&
-                      recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
+    // subscribe() also reports success when its own search for the switch fails, for example
+    // because the link broke. So the switch is looked up first, while the timer still runs;
+    // subscribe() reuses what was found.
+    const bool switchFound = sendChar != nullptr && recvChar != nullptr &&
+                             recvChar->getDescriptor(NimBLEUUID(NOTIFY_SWITCH_UUID)) != nullptr;
+    const bool subscribed = switchFound && recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
     stopDiscoveryTimer();
 
+    // "unavailable", not "not found": the library also returns null when the search itself
+    // failed, for example because the link broke.
     if (comm == nullptr)
-        Log::line("# BLE: lock service not found, NimBLE error " + Log::decimal(bleClient->getLastError()));
+        Log::warning("BLE", "discovery_failed",
+                     {{"reason", "service_unavailable"}, {"nimble_error", bleClient->getLastError()}});
     else if (sendChar == nullptr || recvChar == nullptr)
-        Log::line("# BLE: lock characteristics not found");
-    else if (!subscribed)
-        Log::line("# BLE: subscribing to lock notifications failed, NimBLE error " + Log::decimal(bleClient->getLastError()));
+        Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_unavailable"}});
+    else if (!switchFound)
+        Log::warning("BLE", "discovery_failed", {{"reason", "notifications_unavailable"}});
+    else if (!subscribed) // no nimble_error: the library does not set it for a failed write
+        Log::warning("BLE", "discovery_failed", {{"reason", "subscribe_failed"}});
     return subscribed;
 }
 
@@ -168,14 +166,15 @@ void Esp32BleTransport::stopDiscoveryTimer() {
 
 void Esp32BleTransport::onDiscoveryTimeout(TimerHandle_t timer) {
     auto *self = static_cast<Esp32BleTransport *>(pvTimerGetTimerID(timer));
-    Log::line("# BLE: service discovery timed out, dropping the link");
+    Log::warning("BLE", "discovery_timeout");
     self->disconnect();
 }
 
 // Runs on the NimBLE host task for every GAP event of every connection. The
 // client callbacks do not receive the disconnect reason, this does.
-int Esp32BleTransport::onGapEvent(struct ble_gap_event *event, void *) {
+int Esp32BleTransport::onGapEvent(struct ble_gap_event *event, void *arg) {
+    auto *self = static_cast<Esp32BleTransport *>(arg);
     if (event->type == BLE_GAP_EVENT_DISCONNECT)
-        Log::line("# BLE: link lost, reason " + describeReason(event->disconnect.reason));
+        logLinkDown(event->disconnect.reason, self->sessionCloseRequested.exchange(false));
     return 0;
 }

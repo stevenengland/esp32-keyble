@@ -3,10 +3,29 @@
 #include <string.h>
 #include <sstream>
 #include <cmath>
-#include "Log.h"
 #include "eQ3_util.h"
 
 using std::string;
+
+// -----------------------------------------------------------------------------
+// --[lockStatusName]-----------------------------------------------------------
+// -----------------------------------------------------------------------------
+const char *lockStatusName(int status) {
+    switch (status) {
+    case MOVING:
+        return "moving";
+    case UNLOCKED:
+        return "unlocked";
+    case LOCKED:
+        return "locked";
+    case OPENED:
+        return "open";
+    case LOCK_STATUS_TIMED_OUT:
+        return "timeout";
+    default:
+        return "unknown";
+    }
+}
 
 // -----------------------------------------------------------------------------
 // --[string_to_hex]------------------------------------------------------------
@@ -73,7 +92,6 @@ int generic_ceil(int value, int step, int minimum) {
 // --[compute_auth_value]-------------------------------------------------------
 // -----------------------------------------------------------------------------
 string compute_auth_value(string data, char msg_type_id, string session_open_nonce, uint16_t security_counter, std::string key) {
-    Log::line("# Authentifizierungswert berechnen...");
     assert(key.length() == 16);
     string nonce = compute_nonce(msg_type_id, session_open_nonce, security_counter);
     size_t data_length = data.length(); // original data length
@@ -94,7 +112,6 @@ string compute_auth_value(string data, char msg_type_id, string session_open_non
     extra.append(nonce);
     extra.append(2, 0);
     string ret = xor_array(encrypted_xor_data.substr(0, 4), encrypt_aes_ecb(extra, key));
-    Log::line("# fertig...");
     return ret;
 }
 
@@ -102,7 +119,6 @@ string compute_auth_value(string data, char msg_type_id, string session_open_non
 // --[crypt_data]---------------------------------------------------------------
 // -----------------------------------------------------------------------------
 string crypt_data(string data, char msg_type_id, string session_open_nonce, uint16_t security_counter, string key) {
-    Log::line("# Cryptdata length: " + Log::decimal(data.length()));
     assert(key.length() == 16);
     assert(session_open_nonce.length() == 8);
     // is this not basically AES-CTR?

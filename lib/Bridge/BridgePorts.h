@@ -23,8 +23,9 @@ public:
     virtual bool connect() = 0;
     virtual bool connected() = 0;
     virtual int state() = 0; // PubSubClient connection state code
-    virtual void subscribe(const std::string &topic) = 0;
-    virtual void publish(const std::string &topic, const std::string &message) = 0;
+    // False when the connection did not take the request.
+    virtual bool subscribe(const std::string &topic) = 0;
+    virtual bool publish(const std::string &topic, const std::string &message) = 0;
     virtual void loop() = 0;
 };
 
@@ -38,6 +39,12 @@ public:
     virtual bool linkIsUp() = 0;
 };
 
+// Why the board last restarted.
+struct ResetReason {
+    std::string name;
+    bool isFault; // a crash, a watchdog reset or a brownout
+};
+
 class Board {
 public:
     virtual ~Board() = default;
@@ -45,7 +52,7 @@ public:
     virtual void restart() = 0; // does not return on the board
     virtual void feedWatchdog() = 0;
     virtual void yield() = 0;
-    virtual std::string resetReason() = 0; // why the board last restarted, as readable text
+    virtual ResetReason resetReason() = 0;
 };
 
 #endif // BRIDGE_PORTS_H

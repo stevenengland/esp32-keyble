@@ -15,6 +15,12 @@ using namespace std;
 #define SCAN_SECONDS 25
 #define REPORT_WAIT_TIME_MS 100
 
+namespace {
+void logMutexTimeout(const char *skipped) {
+    Log::error("Lock", "mutex_timeout", {{"skipped", skipped}});
+}
+} // namespace
+
 // -----------------------------------------------------------------------------
 // --[ctor]---------------------------------------------------------------------
 // -----------------------------------------------------------------------------
@@ -53,10 +59,10 @@ void eQ3::applyBleEvents() {
     bool lost = linkLost.exchange(false);
     bool up = linkUp.exchange(false);
     if (lost) {
-        Log::line("# Disconnected!");
+        Log::debug("BLE", "link_down");
         resetConnection();
     } else if (up) {
-        Log::line("# Connecting...");
+        Log::debug("BLE", "link_up");
         state.connectionState = CONNECTING;
     }
     if (lockSeen.exchange(false) && state.connectionState == SCANNING) {
@@ -84,14 +90,15 @@ bool eQ3::poll() {
     if (mutex.take(0)) {
         applyBleEvents();
         if (state.connectionState == SCANNING && scanEnded) {
-            Log::line("# Lock not found, other devices seen: " + Log::decimal(otherDevicesInScan) + " - scanning again");
+            Log::warning("BLE", "lock_not_found", {{"other_devices", otherDevicesInScan.load()}});
             startScan();
         } else if (state.connectionState == FOUND) {
-            Log::line("# Connecting in tick");
+            Log::debug("BLE", "connecting", {{"address", address}});
             transport.connect(address);
         } else if (state.connectionState == CONNECTING) {
-            Log::line("# Connected in tick");
+            Log::debug("BLE", "opening_channel");
             if (transport.openLockChannel()) {
+                Log::info("BLE", "lock_connected");
                 lastActivity = nowSeconds();
                 state.connectionState = CONNECTED;
                 auto queueFunc = queue.find(CONNECTED);
@@ -101,7 +108,7 @@ bool eQ3::poll() {
                     pendingStep();
                 }
             } else {
-                Log::line("# Lock channel could not be opened, dropping the connection");
+                Log::warning("BLE", "channel_open_failed");
                 resetConnection();
                 transport.disconnect();
             }
@@ -123,8 +130,7 @@ void eQ3::onDeviceFound(const std::string &foundAddress, int rssi) {
     // Advertisements that arrive after the scan was stopped or the session ended are stale.
     // The scan stops here, as soon as the lock is heard; poll() takes it from there.
     if (foundAddress == address && scanning.exchange(false)) {
-        Log::line("# Found device: " + foundAddress);
-        Log::line("# RSSI: " + Log::decimal(rssi));
+        Log::info("BLE", "lock_found", {{"address", foundAddress}, {"rssi", rssi}});
         lockRssi = rssi;
         transport.stopScan();
         lockSeen = true;
@@ -147,7 +153,7 @@ void eQ3::onScanComplete(int devicesSeen) {
 void eQ3::setOnStatusChange(std::function<void(LockStatus)> cb) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: status callback not set");
+        logMutexTimeout("set_status_callback");
         return;
     }
     onStatusChange = cb;
@@ -169,7 +175,7 @@ LockReport eQ3::report() {
 void eQ3::markAwaitingAnswer() {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: request not marked as awaiting its answer");
+        logMutexTimeout("mark_awaiting_answer");
         return;
     }
     lastReport.status = LOCK_STATUS_AWAITING_ANSWER;
@@ -178,7 +184,7 @@ void eQ3::markAwaitingAnswer() {
 LockReport eQ3::markAnswerTimedOut(LockReport inHand) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: request not marked as timed out");
+        logMutexTimeout("mark_timed_out");
         inHand.status = LOCK_STATUS_TIMED_OUT;
         return inHand;
     }
@@ -195,7 +201,7 @@ void eQ3::exchangeNonces() {
     for (int i = 0; i < 8; i++)
         state.local_session_nonce.append(1, random());
     auto msg = std::make_shared<eQ3Message::Connection_Request_Message>();
-    Log::line("# Nonce exchange");
+    Log::debug("Lock", "nonce_exchange_started");
     sendMessage(msg);
 }
 
@@ -204,8 +210,9 @@ void eQ3::exchangeNonces() {
 // -----------------------------------------------------------------------------
 void eQ3::connect() {
     state.connectionState = SCANNING;
+    // Logged first: a stack that refuses the scan logs an error, which must come after this.
+    Log::info("BLE", "scan_started", {{"address", address}});
     startScan();
-    Log::line("# Searching ...");
 }
 
 void eQ3::startScan() {
@@ -227,14 +234,14 @@ void eQ3::disconnect() {
 void eQ3::endSession() {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: session not ended");
+        logMutexTimeout("end_session");
         return;
     }
     applyBleEvents();
     if (state.connectionState == SCANNING)
         transport.stopScan();
     else if (state.connectionState >= CONNECTING)
-        transport.disconnect();
+        transport.closeAtSessionEnd();
     resetConnection();
 }
 
@@ -247,7 +254,7 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
         if (state.connectionState < NONCES_EXCHANGED) {
             // TODO check if slot for nonces_exchanged is already set?
             queue.insert(make_pair(NONCES_EXCHANGED,[this,msg]{
-                Log::line("# sendMessage called again...");
+                Log::debug("Lock", "queued_request_resumed");
                 sendMessage(msg);
             }));
             exchangeNonces();
@@ -290,7 +297,7 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
             frag.data.append(16 - (frag.data.length() % 16), 0);  // padding
         sendQueue.push(frag);
     }
-    Log::line("# sendMessage end.");
+    Log::debug("Lock", "request_queued", {{"type", static_cast<uint8_t>(msg->id)}, {"fragments", chunks}});
     return true;
 }
 
@@ -300,14 +307,14 @@ bool eQ3::sendMessage(std::shared_ptr<eQ3Message::Message> msg) {
 void eQ3::onNotify(const std::string &data) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: notification dropped");
+        logMutexTimeout("notification");
         return;
     }
     eQ3Message::MessageFragment frag;
     lastActivity = nowSeconds();
     frag.data = data;
     recvFragments.push_back(frag);
-    Log::line("# Fragment Data: " + string_to_hex(frag.data));
+    Log::trace("Lock", "fragment_received", {{"data", string_to_hex(frag.data)}});
     if (frag.isLast()) {
         // concat message
         std::stringstream ss;
@@ -322,23 +329,24 @@ void eQ3::onNotify(const std::string &data) {
             msg_security_counter <<= 8;
             msg_security_counter += msgdata[msgdata.length() - 5];
             if (msg_security_counter <= state.remote_security_counter) {
-                Log::line("# Msg. security counter: " + Log::decimal(msg_security_counter));
-                Log::line("# Security counter: " + Log::decimal(state.remote_security_counter));
-                Log::line("# Falscher remote counter");
+                Log::trace("Lock", "security_counter",
+                           {{"received", msg_security_counter}, {"last", state.remote_security_counter}});
+                Log::warning("Lock", "message_rejected", {{"reason", "wrong_security_counter"}});
                 return;
             }
             state.remote_security_counter = msg_security_counter;
             string msg_auth_value = msgdata.substr(msgdata.length() - 4, 4);
-            Log::line("# Auth value: " + string_to_hex(msg_auth_value));
             std::string decrypted = crypt_data(msgdata.substr(1, msgdata.length() - 7), msgtype, state.local_session_nonce, state.remote_security_counter, state.user_key);
-            Log::line("# Crypted data: " + string_to_hex(msgdata.substr(1, msgdata.length() - 7)));
+            Log::trace("Lock", "encrypted_message",
+                       {{"auth_value", string_to_hex(msg_auth_value)},
+                        {"data", string_to_hex(msgdata.substr(1, msgdata.length() - 7))}});
             std::string computed_auth_value = compute_auth_value(decrypted, msgtype, state.local_session_nonce, state.remote_security_counter, state.user_key);
             if (msg_auth_value != computed_auth_value) {
-                Log::line("# Auth value mismatch");
+                Log::error("Lock", "message_rejected", {{"reason", "wrong_auth_value"}});
                 return;
             }
             msgdata = decrypted;
-            Log::line("# Decrypted: " + string_to_hex(msgdata));
+            Log::trace("Lock", "decrypted_message", {{"data", string_to_hex(msgdata)}});
         }
 
         releaseAnsweredFragment(msgtype, msgdata);
@@ -349,17 +357,17 @@ void eQ3::onNotify(const std::string &data) {
 
             case 0x81: // answer with security
                 // TODO call callback to user that pairing succeeded
-                Log::line("# Answer with security...");
+                Log::debug("Lock", "answer_with_security");
                 break;
 
             case 0x01: // answer without security
                 // TODO report error
-                Log::line("# Answer without security...");
+                Log::warning("Lock", "answer_without_security");
                 break;
 
             case 0x05: {
                 // status changed notification
-                Log::line("# Status changed notification");
+                Log::info("Lock", "status_changed");
                 // TODO request status
                 auto message = std::make_shared<eQ3Message::StatusRequestMessage>();
                 sendMessage(message);
@@ -377,7 +385,7 @@ void eQ3::onNotify(const std::string &data) {
                 state.remote_security_counter = 0;
                 state.connectionState = NONCES_EXCHANGED;
 
-                Log::line("# Nonce exchanged");
+                Log::debug("Lock", "nonces_exchanged");
                 auto queueFunc = queue.find(NONCES_EXCHANGED);
                 if (queueFunc != queue.end()) {
                     auto pendingStep = std::move(queueFunc->second);
@@ -391,7 +399,8 @@ void eQ3::onNotify(const std::string &data) {
                 // status info
                 eQ3Message::Status_Info_Message message;
                 message.data = msgdata;
-                Log::line("# New state: " + Log::decimal(message.getLockStatus()));
+                Log::info("Lock", "state_received",
+                          {{"state", lockStatusName(message.getLockStatus())}, {"code", message.getLockStatus()}});
                 lastReport.status = message.getLockStatus();
                 lastReport.rawData = message.data;
                 //onStatusChange((LockStatus)message.getLockStatus()); // BUG: löst einen Reset aus!!
@@ -400,14 +409,14 @@ void eQ3::onNotify(const std::string &data) {
 
             default:
             /*case 0x8f: */{ // user info
-                Log::line("# User info");
+                Log::debug("Lock", "message_ignored", {{"type", static_cast<uint8_t>(msgtype)}});
                 return;
             }
         }
 
     } else {
         // create ack
-        Log::line("# send Ack ");
+        Log::debug("Lock", "fragment_ack_queued");
         ackQueue.push(eQ3Message::FragmentAckMessage(frag.getStatusByte()));
     }
 }
@@ -430,7 +439,7 @@ void eQ3::releaseAnsweredFragment(char receivedType, const std::string &received
 void eQ3::pairingRequest(std::string cardkey) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: pairing request dropped");
+        logMutexTimeout("pairing_request");
         return;
     }
     applyBleEvents();
@@ -446,14 +455,13 @@ void eQ3::sendPairingRequest(const std::string &cardkey) {
         queue.insert(make_pair(NONCES_EXCHANGED,[this,cardkey]{
             sendPairingRequest(cardkey);
         }));
-        Log::line("# Pairing request");
+        Log::info("Lock", "pairing_started");
         exchangeNonces();
         return;
     }
     auto message = std::make_shared<eQ3Message::PairingRequestMessage>();
     //return concatenated_array([data.user_id], padded_array(data.encrypted_pair_key, 22, 0), integer_to_byte_array(data.security_counter, 2), data.authentication_value);
     message->data.append(1, state.user_id);
-    Log::line("#Message id: " + Log::decimal((int) message->id));
 
     // enc pair key
     assert(state.remote_session_nonce.length() == 8);
@@ -498,14 +506,14 @@ void eQ3::sendNextFragment() {
     sendQueue.front().sent = true;
     string data = sendQueue.front().data;
     sendQueue.front().timeSent = nowSeconds();
-    Log::line("# Sending actual fragment: " + string_to_hex(data));
+    Log::trace("Lock", "fragment_sent", {{"data", string_to_hex(data)}});
     assert(data.length() == 16);
     transport.write(data);
 }
 
 void eQ3::sendPendingAcks() {
     while (!ackQueue.empty()) {
-        Log::line("# Sending fragment ack: " + string_to_hex(ackQueue.front().data));
+        Log::trace("Lock", "fragment_ack_sent", {{"data", string_to_hex(ackQueue.front().data)}});
         transport.write(ackQueue.front().data);
         ackQueue.pop();
     }
@@ -514,14 +522,12 @@ void eQ3::sendPendingAcks() {
 void eQ3::sendCommand(CommandType command) {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: command dropped");
+        logMutexTimeout("command");
         return;
     }
     applyBleEvents();
-    Log::line("# Getting Semaphore for sendcommand");
     auto msg = std::make_shared<eQ3Message::CommandMessage>(command);
     sendMessage(msg);
-    Log::line("# Semaphore handover");
 }
 
 void eQ3::unlock() {
@@ -539,7 +545,7 @@ void eQ3::open() {
 void eQ3::updateInfo() {
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
-        Log::line("# Mutex timeout: status request dropped");
+        logMutexTimeout("status_request");
         return;
     }
     applyBleEvents();

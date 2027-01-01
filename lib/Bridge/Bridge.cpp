@@ -1,5 +1,6 @@
 #include "Bridge.h"
 #include "Log.h"
+#include "eQ3_util.h"
 
 namespace {
 const std::string MQTT_SUB = "/command";
@@ -17,9 +18,15 @@ const char COMMAND_OPEN = '4';
 const char COMMAND_TOGGLE = '5';
 const char COMMAND_PAIR = '6';
 
+// Published to the command topic before a command runs, so that a reboot does not repeat it.
+const std::string COMMAND_RESET = "0";
+
+const size_t CARD_KEY_LENGTH = 56;
+
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
 const uint32_t WIFI_CHECK_INTERVAL_MS = 500;
 const int WIFI_MAX_CHECKS = 100;
+const uint32_t WIFI_LOG_INTERVAL_MS = 5000;
 
 // MQTT reconnect policy: retry with a doubling backoff, and restart the board as a last resort.
 const uint32_t MQTT_RETRY_INITIAL_MS = 5000;
@@ -31,48 +38,54 @@ const uint32_t MQTT_LAST_RESORT_RESTART_MS = 30 * 60 * 1000UL;
 const uint32_t BLE_LINK_CLOSE_TIMEOUT_MS = 6000;
 const uint32_t BLE_LINK_CHECK_INTERVAL_MS = 100;
 
-// PubSubClient::state() codes, in words.
-std::string mqttStateName(int state) {
+// PubSubClient::state() codes, as log values.
+const char *mqttFailureReason(int state) {
     switch (state) {
     case -4:
-        return "connection timeout";
+        return "connection_timeout";
     case -3:
-        return "connection lost";
+        return "connection_lost";
     case -2:
-        return "connect failed, network/TLS problem";
+        return "network_or_tls_failure";
     case -1:
         return "disconnected";
     case 1:
-        return "bad protocol";
+        return "bad_protocol";
     case 2:
-        return "bad client id";
+        return "bad_client_id";
     case 3:
-        return "broker unavailable";
+        return "broker_unavailable";
     case 4:
-        return "bad credentials";
+        return "bad_credentials";
     case 5:
         return "unauthorized";
     default:
-        return "unknown state";
+        return "unknown";
+    }
+}
+
+// The name of a command, or nullptr for any other character.
+const char *commandName(char command) {
+    switch (command) {
+    case COMMAND_STATUS:
+        return "status";
+    case COMMAND_UNLOCK:
+        return "unlock";
+    case COMMAND_LOCK:
+        return "lock";
+    case COMMAND_OPEN:
+        return "open";
+    case COMMAND_TOGGLE:
+        return "toggle";
+    case COMMAND_PAIR:
+        return "pair";
+    default:
+        return nullptr;
     }
 }
 
 bool isKnownLockState(int status) {
     return status == 2 || status == 3 || status == 4; // unlocked, locked, open
-}
-
-std::string lockStatusName(int status) {
-    if (status == 1)
-        return "moving";
-    if (status == 2)
-        return "unlocked";
-    if (status == 3)
-        return "locked";
-    if (status == 4)
-        return "open";
-    if (status == LOCK_STATUS_TIMED_OUT)
-        return "timeout";
-    return "unknown";
 }
 } // namespace
 
@@ -94,6 +107,12 @@ bool Bridge::waitForBleLinkToClose() {
         pause(BLE_LINK_CHECK_INTERVAL_MS);
     }
     return true;
+}
+
+// Every deliberate restart says why first.
+void Bridge::restartBoard(const char *reason) {
+    Log::error("Boot", "restart", {{"reason", reason}});
+    board.restart();
 }
 
 // ---[LED Stuff]------------------------------------------------------------
@@ -119,26 +138,16 @@ void Bridge::greenLedOn(int duration) {
 
 // ---[MqttCallback]------------------------------------------------------------
 void Bridge::onMqttMessage(const std::string &payload) {
-    Log::print("# MQTT: Message received: ");
     const char command = payload[0];
-    std::string received;
-    if (command == COMMAND_PAIR) {
-        received = "*** pair ***";
-    } else if (command == COMMAND_TOGGLE) {
-        received = "*** toggle ***";
-    } else if (command == COMMAND_OPEN) {
-        received = "*** open ***";
-    } else if (command == COMMAND_LOCK) {
-        received = "*** lock ***";
-    } else if (command == COMMAND_UNLOCK) {
-        received = "*** unlock ***";
-    } else if (command == COMMAND_STATUS) {
-        received = "*** status ***";
+    if (const char *name = commandName(command)) {
+        Log::info("Command", "command_received", {{"command", name}});
+        enqueueCommand(command);
+    } else if (payload == COMMAND_RESET) {
+        Log::debug("Command", "command_reset_seen");
     } else {
-        return;
+        // Never the payload itself: a key or password can be sent here by mistake.
+        Log::warning("Command", "command_unknown", {{"length", payload.size()}});
     }
-    Log::line(received);
-    enqueueCommand(command);
 }
 
 // Commands wait in arrival order and run one per BLE session (see startNextCommand).
@@ -147,38 +156,47 @@ void Bridge::onMqttMessage(const std::string &payload) {
 // coalesced, because two toggles must cancel each other out.
 void Bridge::enqueueCommand(char command) {
     if (command != COMMAND_TOGGLE && !pendingCommands.empty() && pendingCommands.back() == command) {
-        Log::line("# MQTT: Same command is already waiting, merged.");
+        Log::info("Command", "command_merged", {{"command", commandName(command)}});
         return;
     }
     pendingCommands.push_back(command);
 }
 
 // ---[MQTTpublish]-------------------------------------------------------------
-void Bridge::publish(const std::string &topicSuffix, const std::string &message) {
+bool Bridge::publish(const std::string &topicSuffix, const std::string &message) {
     std::string topic = config.mqttTopic + topicSuffix;
-    mqtt.publish(topic, message);
-    Log::line("# MQTT: published " + topic + "/" + message);
+    bool accepted = mqtt.publish(topic, message);
+    if (accepted)
+        Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
+    else
+        Log::warning("MQTT", "publish_failed", {{"topic", topic}, {"value", message}});
     greenLedOn(300);
+    return accepted;
 }
 
 void Bridge::publishState() {
     statusUpdated = false;
     const LockReport &report = finishedReport;
     status = report.status;
-    publish(MQTT_PUB, lockStatusName(status));
+    bool accepted = publish(MQTT_PUB, lockStatusName(status));
 
     clock.delay(100);
 
-    publish(MQTT_PUB2, "waiting");
+    accepted &= publish(MQTT_PUB2, "waiting");
 
+    const char *battery = "unknown";
     // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
     if (report.rawData.size() > 1) {
         bool batteryLow = (static_cast<uint8_t>(report.rawData[1]) & BATTERY_LOW_FLAG) != 0;
-        publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        accepted &= publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        battery = batteryLow ? "low" : "good";
     }
 
-    publish(MQTT_PUB4, Log::decimal(report.rssi));
-    Log::line("# MQTT: waiting for command...");
+    accepted &= publish(MQTT_PUB4, Log::decimal(report.rssi));
+    if (accepted)
+        Log::info("MQTT", "result_published",
+                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", report.rssi}});
+    Log::debug("Command", "waiting_for_command");
 }
 
 // ---[MQTT-Setup]--------------------------------------------------------------
@@ -203,31 +221,32 @@ bool Bridge::setupMqtt() {
     bool failedBefore = false;
     while (!mqtt.connected()) { // Loop until we're reconnected to the MQTT server
         if (!wifi.isConnected()) {
-            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            Log::warning("MQTT", "connect_aborted", {{"reason", "wifi_lost"}});
             return false;
         }
-        Log::line("# MQTT: Connect to MQTT-Broker... ");
+        Log::debug("MQTT", "connecting");
         if (mqtt.connect()) {
-            Log::line("# MQTT: Connected!");
+            Log::info("MQTT", "connected");
             std::string topic = config.mqttTopic + MQTT_SUB;
-            mqtt.subscribe(topic);
-            Log::line("# MQTT: Subscribed to topic: " + topic);
+            if (mqtt.subscribe(topic))
+                Log::debug("MQTT", "subscribe_sent", {{"topic", topic}}); // the client ignores the acknowledgement
+            else
+                Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
             return true;
         }
 
         int state = mqtt.state();
-        Log::line("# MQTT: !!! error, " + mqttStateName(state) + " (rc=" + Log::decimal(state) + ")");
+        Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
         if (!failedBefore) {
             failedBefore = true;
             firstFailureAt = clock.millis();
         }
         if (clock.millis() - firstFailureAt >= MQTT_LAST_RESORT_RESTART_MS) {
-            Log::line("# MQTT: !!! broker unreachable for 30 minutes although WiFi is up, restarting the board");
-            board.restart();
+            restartBoard("mqtt_connect_failed");
         }
-        Log::line("# MQTT: retry in " + Log::decimal(retryDelay / 1000) + " s");
+        Log::debug("MQTT", "retry_scheduled", {{"delay_s", retryDelay / 1000}});
         if (!waitWhileWifiIsUp(retryDelay)) {
-            Log::line("# MQTT: WiFi lost, stop retrying the broker");
+            Log::warning("MQTT", "connect_aborted", {{"reason", "wifi_lost"}});
             return false;
         }
         retryDelay = retryDelay * 2 > MQTT_RETRY_MAX_MS ? MQTT_RETRY_MAX_MS : retryDelay * 2;
@@ -247,33 +266,30 @@ int Bridge::wifiSignalQuality() {
 void Bridge::setWifi(bool active) {
     wifiActive = active;
     wifi.setEnabled(active);
-    Log::line(active ? "# WiFi: Enabled" : "# WiFi: Disabled");
+    Log::debug("WiFi", active ? "radio_on" : "radio_off");
 }
 
 // ---[SetupWiFi]---------------------------------------------------------------
 void Bridge::setupWifi() {
     wifi.begin();
-    if (wifi.isConnected()) {
-        Log::line("# WiFi: Connected to SSiD: " + wifi.ssid());
-    }
-    int maxWait = WIFI_MAX_CHECKS;
-    while (!wifi.isConnected()) {
-        Log::line("# WiFi: Checking SSiD: " + wifi.ssid());
+    for (int checks = 0; !wifi.isConnected(); checks++) {
+        const uint32_t waitedMs = checks * WIFI_CHECK_INTERVAL_MS;
+        if (waitedMs % WIFI_LOG_INTERVAL_MS == 0)
+            Log::debug("WiFi", "join_pending", {{"waited_s", waitedMs / 1000}});
         pause(WIFI_CHECK_INTERVAL_MS);
 
-        if (maxWait <= 0)
-            board.restart();
-        maxWait--;
+        if (checks >= WIFI_MAX_CHECKS)
+            restartBoard("wifi_join_failed");
     }
-    Log::line("# WiFi: Connected!");
-    Log::line("# WiFi: Signalquality: " + Log::decimal(wifiSignalQuality()) + "% - RSSI = " + Log::decimal(wifi.rssi()));
-    Log::line("# WiFi: Connected to IP: " + wifi.localIp());
+    Log::info("WiFi", "joined",
+              {{"ssid", wifi.ssid()}, {"ip", wifi.localIp()}, {"rssi", wifi.rssi()}, {"quality_pct", wifiSignalQuality()}});
 }
 
 // ---[Setup]-------------------------------------------------------------------
 void Bridge::begin() {
-    Log::line("---Starting up...---");
-    Log::line("# Boot: Reset reason: " + board.resetReason());
+    const ResetReason reset = board.resetReason();
+    auto *logStart = reset.isFault ? Log::warning : Log::info;
+    logStart("Boot", "started", {{"reset_reason", reset.name}});
     do {
         setupWifi();
     } while (!setupMqtt());
@@ -289,7 +305,10 @@ void Bridge::loop() {
     // Wifi reconnect
     if (wifiActive) {
         if (!wifi.isConnected()) {
-            Log::line("# WiFi: Disconnected, reconnect...");
+            if (reconnectAfterSession)
+                Log::debug("WiFi", "rejoining");
+            else
+                Log::warning("WiFi", "connection_lost");
             setupWifi();
             redLedOn(0);
         } else {
@@ -297,8 +316,12 @@ void Bridge::loop() {
             if (!mqtt.connected()) {
                 redLedOn(0);
                 if (wifi.isConnected()) {
-                    Log::line("# MQTT: Disconnected, reconnect...");
+                    if (reconnectAfterSession)
+                        Log::debug("MQTT", "reconnecting");
+                    else
+                        Log::warning("MQTT", "connection_lost");
                     if (setupMqtt()) {
+                        reconnectAfterSession = false;
                         greenLedOn(500);
                         if (statusUpdated) {
                             publishState();
@@ -325,8 +348,7 @@ void Bridge::loop() {
 void Bridge::restartWhenBleStackIsUnusable() {
     if (!bleStackUnusable)
         return;
-    Log::line("# BLE: link did not close, restarting");
-    board.restart();
+    restartBoard("ble_link_stuck");
 }
 
 void Bridge::startNextCommand() {
@@ -339,10 +361,10 @@ void Bridge::startNextCommand() {
     if (command == COMMAND_TOGGLE && !isKnownLockState(status)) {
         if (toggleAskedForStatus) {
             toggleAskedForStatus = false;
-            Log::line("# Toggle: lock state still unknown (" + lockStatusName(status) + "), nothing to toggle");
+            Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
             return;
         }
-        Log::line("# Toggle: lock state unknown, asking the lock first");
+        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
         toggleAskedForStatus = true;
         pendingCommands.push_front(COMMAND_TOGGLE);
         command = COMMAND_STATUS;
@@ -351,10 +373,9 @@ void Bridge::startNextCommand() {
     }
 
     // Avoid that a reboot at any time will repeat the last command if the message in the sub topic is not deleted
-    Log::line("# MQTT: Reset /command before executing command.");
-    publish(MQTT_SUB, "0");
+    publish(MQTT_SUB, COMMAND_RESET);
 
-    Log::line("# BLE: init BLE device");
+    Log::debug("BLE", "radio_on");
     bleRadio.powerOn();
     publish(MQTT_PUB2, "working");
     clock.delay(200);
@@ -365,39 +386,34 @@ void Bridge::startNextCommand() {
     keyble.markAwaitingAnswer();
     starttime = clock.millis();
 
+    Log::info("Command", "session_started", {{"command", commandName(command)}});
     if (command == COMMAND_OPEN) {
-        Log::line("*** open ***");
         keyble.open();
     } else if (command == COMMAND_LOCK) {
-        Log::line("*** lock ***");
         keyble.lock();
     } else if (command == COMMAND_UNLOCK) {
-        Log::line("*** unlock ***");
         keyble.unlock();
     } else if (command == COMMAND_STATUS) {
-        Log::line("*** get state ***");
         keyble.updateInfo();
     } else if (command == COMMAND_TOGGLE) {
-        Log::line("*** toggle ***");
         if (status == 3)
             keyble.unlock();
         else
             keyble.lock();
     } else if (command == COMMAND_PAIR) {
-        Log::line("*** pair ***");
         // Pairing is not implemented yet: only the key card data format is checked.
-        if (config.keyBleKeyCode.length() != 56) {
-            Log::line("# invalid CardKey! Pattern example:");
-            Log::line("  M followed by KeyBLE MAC length 12");
-            Log::line("  K followed by KeyBLE CardKey length 32");
-            Log::line("  Serialnumber");
-            Log::line("  MxxxxxxxxxxxxKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSSSSSSSSSS");
-        }
+        Log::warning("Command", "pairing_not_supported");
+        if (config.keyBleKeyCode.length() != CARD_KEY_LENGTH)
+            Log::warning("Command", "card_key_invalid",
+                         {{"length", config.keyBleKeyCode.length()},
+                          {"expected_length", CARD_KEY_LENGTH},
+                          {"expected_format", "M + 12 digit MAC + K + 32 digit card key + 10 digit serial"}});
     }
 }
 
 void Bridge::finishCommandWhenAnswered() {
-    bool timeout = (clock.millis() - starttime > LOCK_TIMEOUT * 2000 + 1000);
+    const uint32_t waitedMs = clock.millis() - starttime;
+    bool timeout = (waitedMs > LOCK_TIMEOUT * 2000 + 1000);
     bool finished = false;
 
     LockReport report = keyble.report();
@@ -410,20 +426,21 @@ void Bridge::finishCommandWhenAnswered() {
             if (timeout || toggleAskedForStatus) {
                 finished = true;
                 if (timeout)
-                    Log::line("# BLE: !!! Lockstatus 1 - timeout !!!");
+                    Log::warning("Lock", "moving_timeout", {{"waited_s", waitedMs / 1000}});
             }
         } else if (lockStatus == LOCK_STATUS_AWAITING_ANSWER) {
             if (timeout) {
                 report = keyble.markAnswerTimedOut(report);
                 finished = true;
-                Log::line("# BLE: !!! Lockstatus -1 - timeout !!!");
+                Log::error("Lock", "answer_timeout", {{"waited_s", waitedMs / 1000}});
             }
         } else {
             finished = true;
         }
 
         if (finished) {
-            Log::line("# BLE: Done!");
+            Log::info("Command", "session_finished",
+                      {{"state", lockStatusName(report.status)}, {"duration_s", waitedMs / 1000}});
             finishedReport = report;
             // Also when the lock never answered: no disconnect event will arrive then.
             keyble.endSession();
@@ -434,15 +451,16 @@ void Bridge::finishCommandWhenAnswered() {
             // Powering it off before that leaves it unusable until the next boot. It is powered off
             // anyway, so it does not share the air and the RAM with WiFi, but then the board restarts.
             bool linkClosed = waitForBleLinkToClose();
-            Log::line("# BLE: De-init BLE device");
+            Log::debug("BLE", "radio_off");
             bleRadio.powerOff();
             clock.delay(2000);
             if (!linkClosed) {
-                Log::line("# BLE: link did not close, restarting once the result is published");
+                Log::error("BLE", "link_not_closed", {{"waited_ms", BLE_LINK_CLOSE_TIMEOUT_MS}});
                 bleStackUnusable = true;
             }
 
             setWifi(true);
+            reconnectAfterSession = true;
 
             greenLedOn(100);
             statusUpdated = true;

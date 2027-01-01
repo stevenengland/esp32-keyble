@@ -59,8 +59,8 @@ public:
   }
   bool connected() override { return client.connected(); }
   int state() override { return client.state(); }
-  void subscribe(const std::string &topic) override { client.subscribe(topic.c_str()); }
-  void publish(const std::string &topic, const std::string &message) override { client.publish(topic.c_str(), message.c_str()); }
+  bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
+  bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
   void loop() override { client.loop(); }
 
 private:
@@ -81,7 +81,7 @@ public:
     int pwrScan = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_SCAN);
     int pwrDef = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT);
     // all should show index7, aka +9dbm
-    Log::line("# BLE: Power Settings: ADV/SCAN/DEFAULT -- " + Log::decimal(pwrAdv) + "/" + Log::decimal(pwrScan) + "/" + Log::decimal(pwrDef));
+    Log::debug("BLE", "tx_power", {{"adv", pwrAdv}, {"scan", pwrScan}, {"default", pwrDef}});
   }
   void powerOff() override { NimBLEDevice::deinit(false); }
   bool linkIsUp() override
@@ -106,32 +106,32 @@ public:
   void restart() override { ESP.restart(); }
   void feedWatchdog() override { esp_task_wdt_reset(); }
   void yield() override { ::yield(); }
-  std::string resetReason() override
+  ResetReason resetReason() override
   {
     switch (esp_reset_reason())
     {
     case ESP_RST_POWERON:
-      return "power-on";
+      return {"power_on", false};
     case ESP_RST_EXT:
-      return "external pin reset";
+      return {"external_reset", false};
     case ESP_RST_SW:
-      return "software restart";
+      return {"software_restart", false};
     case ESP_RST_PANIC:
-      return "panic (crash)";
+      return {"crash", true};
     case ESP_RST_INT_WDT:
-      return "interrupt watchdog";
+      return {"interrupt_watchdog", true};
     case ESP_RST_TASK_WDT:
-      return "task watchdog";
+      return {"task_watchdog", true};
     case ESP_RST_WDT:
-      return "other watchdog";
+      return {"other_watchdog", true};
     case ESP_RST_DEEPSLEEP:
-      return "wake from deep sleep";
+      return {"deep_sleep", false};
     case ESP_RST_BROWNOUT:
-      return "brownout";
+      return {"brownout", true};
     case ESP_RST_SDIO:
-      return "SDIO reset";
+      return {"sdio_reset", false};
     default:
-      return "unknown";
+      return {"unknown", false};
     }
   }
 };

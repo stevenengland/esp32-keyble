@@ -6,8 +6,10 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "BleLinkLog.h"
 #include "BleTransport.h"
 #include "Clock.h"
+#include "Log.h"
 #include "eQ3_util.h"
 
 // An eQ-3 Smart Lock on the other end of the radio. It speaks the keyble
@@ -51,11 +53,14 @@ public:
     bool acceptsConnections = true;
     std::vector<std::string> otherDevices; // other advertisers heard on every scan
     bool channelOpens = true; // false: service/characteristic discovery fails
+    bool scanStarts = true; // false: the stack refuses the scan, which the board transport logs
+    bool repeatSecurityCounter = false; // the lock's answers do not count up
     // The lock never sends the STATUS_INFO answer to the next N status requests.
     int statusInfoAnswersToLose = 0;
 
     // --- what the client did
     std::vector<std::string> received;
+    std::vector<std::string> sent; // every fragment handed to the client
     std::vector<std::string> fragmentAcks;
     // Complete messages the client sent (type byte first), reassembled from their fragments.
     // The padding of the last fragment is kept.
@@ -87,6 +92,10 @@ public:
 
     void startScan(uint32_t durationSeconds) override {
         scans++;
+        if (!scanStarts) {
+            Log::error("BLE", "scan_start_failed");
+            return;
+        }
         scanning = true;
         scanEndsAt = (clock ? clock->millis() : 0) + durationSeconds * 1000;
         for (const std::string &other : otherDevices)
@@ -120,14 +129,12 @@ public:
         respondTo(fragment);
     }
 
-    void disconnect() override {
-        if (!connected)
-            return;
-        connected = false;
-        later([this] { listener->onDisconnected(); });
-    }
+    void disconnect() override { dropLink(false); }
+
+    void closeAtSessionEnd() override { dropLink(true); }
 
 private:
+    static constexpr int HCI_LOCAL_HOST_TERMINATED_REASON = 0x216; // as NimBLE numbers it
     static constexpr uint8_t FRAGMENT_ACK = 0x00;
     static constexpr uint8_t CONNECTION_REQUEST = 0x02;
     static constexpr uint8_t CONNECTION_INFO = 0x03;
@@ -137,6 +144,15 @@ private:
     static constexpr uint8_t STATUS_REQUEST = 0x82;
     static constexpr uint8_t STATUS_INFO = 0x83;
     static constexpr uint8_t COMMAND = 0x87;
+
+    void dropLink(bool atSessionEnd) {
+        if (!connected)
+            return;
+        connected = false;
+        // As the board's transport does when the stack reports the end of the link.
+        logLinkDown(HCI_LOCAL_HOST_TERMINATED_REASON, atSessionEnd);
+        later([this] { listener->onDisconnected(); });
+    }
 
     void later(std::function<void()> event) { pending.push_back(event); }
 
@@ -160,6 +176,7 @@ private:
             bool lastOfMessage = (fragment[0] & 0x7F) == 0;
             if (!lastOfMessage)
                 awaitedAck = (uint8_t) fragment[0];
+            sent.push_back(fragment);
             later([this, fragment] { listener->onNotify(fragment); });
         }
     }
@@ -235,7 +252,8 @@ private:
     }
 
     void replySecure(uint8_t type, std::string data) {
-        lockCounter++;
+        if (!repeatSecurityCounter)
+            lockCounter++;
         std::string auth = compute_auth_value(data, type, clientNonce, lockCounter, userKey);
         if (corruptReplyAuth)
             auth[0] ^= 0xFF;

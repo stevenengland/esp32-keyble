@@ -43,6 +43,28 @@ To check the lock connection on the bench without MQTT, open the serial monitor
 (115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
 command 1 and logs every step. Other commands are not accepted over serial.
 
+### Log lines
+
+Every bridge log line on the serial port has the form
+`level=<level> area=<area> event=<event> <name>=<value> ...`. Boot output and
+library diagnostics share the port in their own formats. An example line:
+
+```
+level=info area=Lock event=state_received state=locked code=3
+```
+
+- The levels are `error`, `warning`, `info`, `debug` and `trace`. The `info`
+  lines and above show a whole status session. `trace` holds the raw lock
+  messages.
+- The areas are `Boot`, `WiFi`, `MQTT`, `BLE`, `Lock`, `Command` and `Log`.
+- A value with spaces or special characters is quoted and escaped.
+- `event=link_closed` is normal: the bridge closes the Bluetooth link itself
+  after each session. `event=link_lost` is not: the link broke, or had to be
+  given up because the lock did not respond as expected, for example
+  `level=warning area=BLE event=link_lost reason=520 hci=0x08 cause="connection timeout"`.
+- Before the bridge restarts itself it logs `event=restart reason=<reason>`,
+  with the reason `wifi_join_failed`, `mqtt_connect_failed` or `ble_link_stuck`.
+
 Step by step setup:
 
 - Erase the flash first because of SPIFFS usage and maybe stored old WiFi credentials.

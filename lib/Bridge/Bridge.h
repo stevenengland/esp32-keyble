@@ -28,12 +28,13 @@ public:
 
 private:
     void pause(uint32_t ms);
+    void restartBoard(const char *reason);
     void setupWifi();
     bool waitWhileWifiIsUp(uint32_t ms);
     bool setupMqtt();
     void setWifi(bool active);
     int wifiSignalQuality();
-    void publish(const std::string &topicSuffix, const std::string &message);
+    bool publish(const std::string &topicSuffix, const std::string &message); // false when refused
     void publishState();
     void enqueueCommand(char command);
     void startNextCommand();
@@ -57,6 +58,8 @@ private:
     bool wifiActive = false;
     bool statusUpdated = false;
     bool waitForAnswer = false;
+    // WiFi was off for a lock session, so the next reconnect is expected.
+    bool reconnectAfterSession = false;
     // The queued toggle's lock state was unknown, so a status session was run in front of it.
     bool toggleAskedForStatus = false;
     // A BLE link stayed open, so the BLE stack cannot be used again before the next boot.

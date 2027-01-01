@@ -71,6 +71,8 @@ public:
     std::vector<uint32_t> attemptTimes; // clock reading of every connect() attempt
     int failureState = -2; // PubSubClient state code reported after a failed connect
     int dropWifiAfterAttempts = -1; // WiFi goes away once this many attempts were made; -1 = never
+    bool refusesPublish = false;
+    bool refusesSubscribe = false;
 
     // The broker connection is lost while WiFi stays up.
     void dropSession() { session = false; }
@@ -96,11 +98,16 @@ public:
     }
 
     int state() override { return session ? 0 : failureState; }
-    void subscribe(const std::string &topic) override { subscriptions.push_back(topic); }
+    bool subscribe(const std::string &topic) override {
+        subscriptions.push_back(topic);
+        return !refusesSubscribe;
+    }
 
-    void publish(const std::string &topic, const std::string &message) override {
-        if (connected())
-            published.emplace_back(topic, message);
+    bool publish(const std::string &topic, const std::string &message) override {
+        if (!connected() || refusesPublish)
+            return false;
+        published.emplace_back(topic, message);
+        return true;
     }
 
     void loop() override {}
@@ -167,7 +174,7 @@ public:
     bool red = false;
     bool green = false;
     int watchdogFeeds = 0;
-    std::string reasonForLastRestart = "power-on";
+    ResetReason lastReset{"power_on", false};
 
     void setLeds(bool redOn, bool greenOn) override {
         red = redOn;
@@ -183,7 +190,7 @@ public:
     }
 
     void yield() override {}
-    std::string resetReason() override { return reasonForLastRestart; }
+    ResetReason resetReason() override { return lastReset; }
 
     void armWatchdog() {
         lastFeed = clock.millis();

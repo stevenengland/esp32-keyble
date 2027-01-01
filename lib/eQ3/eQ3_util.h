@@ -7,8 +7,12 @@
 
 #include <cstdint>
 #include <string>
+#include "eQ3_constants.h"
 
 using std::string;
+
+// A lock status in words, for MQTT and the log.
+const char *lockStatusName(int status);
 
 std::string string_to_hex(const std::string &input);
 std::string hexstring_to_string(const std::string &hex_chars);
