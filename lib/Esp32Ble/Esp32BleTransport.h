@@ -44,14 +44,15 @@ private:
     static void onDiscoveryTimeout(TimerHandle_t timer);
 
     NimBLEClient *clientForNextConnection();
-    bool discoverLockChannel();
+    NimBLERemoteCharacteristic *discoverLockChannel();
     void startDiscoveryTimer();
     void stopDiscoveryTimer();
 
     BleTransportListener *listener = nullptr;
     NimBLEClient *bleClient = nullptr;
+    // The open channel; null without one. Only the worker task uses it. The end of a link does not
+    // clear it: the library keeps the characteristic until the worker connects again.
     NimBLERemoteCharacteristic *sendChar = nullptr;
-    NimBLERemoteCharacteristic *recvChar = nullptr;
     TimerHandle_t discoveryTimer;
     // The stack forgets GAP listeners whenever it restarts, so this is registered
     // again on every connect().

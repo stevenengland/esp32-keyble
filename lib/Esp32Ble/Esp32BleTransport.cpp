@@ -55,6 +55,7 @@ void Esp32BleTransport::stopScan() {
 bool Esp32BleTransport::connect(const std::string &address) {
     NimBLEClient *client = clientForNextConnection();
     sessionCloseRequested = false; // whatever the last connection was asked does not count for this one
+    sendChar = nullptr;            // a new connection deletes the characteristics of the last one
     ble_gap_event_listener_register(&gapListener, &Esp32BleTransport::onGapEvent, this);
     // The lock has a public address.
     if (!client->connect(NimBLEAddress(address, BLE_ADDR_PUBLIC))) {
@@ -65,14 +66,12 @@ bool Esp32BleTransport::connect(const std::string &address) {
 }
 
 bool Esp32BleTransport::openLockChannel() {
-    if (discoverLockChannel())
-        return true;
-    sendChar = recvChar = nullptr; // the caller drops the link
-    return false;
+    sendChar = discoverLockChannel();
+    return sendChar != nullptr; // else the caller drops the link
 }
 
 void Esp32BleTransport::write(const std::string &fragment) {
-    if (sendChar == nullptr) {
+    if (sendChar == nullptr || !bleClient->isConnected()) {
         Log::warning("BLE", "write_failed", {{"reason", "no_lock_channel"}});
         return;
     }
@@ -98,8 +97,9 @@ void Esp32BleTransport::onConnect(NimBLEClient *) {
     listener->onConnected();
 }
 
+// On the NimBLE host task, possibly while the worker opens the channel or writes. So it only reports;
+// the worker sees from isConnected(), which is already false here, that the link is gone.
 void Esp32BleTransport::onDisconnect(NimBLEClient *) {
-    sendChar = recvChar = nullptr;
     listener->onDisconnected();
 }
 
@@ -118,40 +118,45 @@ NimBLEClient *Esp32BleTransport::clientForNextConnection() {
     return bleClient;
 }
 
-// Finds the lock's characteristics and subscribes to its notifications.
-// Returns false (after logging why) if any step fails; never leaves a null channel.
-bool Esp32BleTransport::discoverLockChannel() {
+// Finds the lock's characteristics and subscribes to its notifications. Returns the one to
+// write to, or null (after logging why) if any step fails or the link is lost meanwhile.
+NimBLERemoteCharacteristic *Esp32BleTransport::discoverLockChannel() {
     if (bleClient == nullptr || !bleClient->isConnected()) {
         Log::warning("BLE", "discovery_failed", {{"reason", "link_down"}});
-        return false;
+        return nullptr;
     }
 
     startDiscoveryTimer();
+    NimBLERemoteCharacteristic *writeChar = nullptr;
+    NimBLERemoteCharacteristic *readChar = nullptr;
     NimBLERemoteService *comm = bleClient->getService(NimBLEUUID(BLE_UUID_SERVICE));
     if (comm != nullptr) {
-        sendChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
-        recvChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_READ));  // read buffer characteristic
+        writeChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_WRITE)); // write buffer characteristic
+        readChar = comm->getCharacteristic(NimBLEUUID(BLE_UUID_READ));   // read buffer characteristic
     }
     // subscribe() also reports success when its own search for the switch fails, for example
     // because the link broke. So the switch is looked up first, while the timer still runs;
     // subscribe() reuses what was found.
-    const bool switchFound = sendChar != nullptr && recvChar != nullptr &&
-                             recvChar->getDescriptor(NimBLEUUID(NOTIFY_SWITCH_UUID)) != nullptr;
-    const bool subscribed = switchFound && recvChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
+    const bool switchFound = writeChar != nullptr && readChar != nullptr &&
+                             readChar->getDescriptor(NimBLEUUID(NOTIFY_SWITCH_UUID)) != nullptr;
+    const bool subscribed = switchFound && readChar->subscribe(true, &Esp32BleTransport::onNotifyFromLibrary);
     stopDiscoveryTimer();
+    const bool linkIsUp = bleClient->isConnected();
 
     // "unavailable", not "not found": the library also returns null when the search itself
     // failed, for example because the link broke.
     if (comm == nullptr)
         Log::warning("BLE", "discovery_failed",
                      {{"reason", "service_unavailable"}, {"nimble_error", bleClient->getLastError()}});
-    else if (sendChar == nullptr || recvChar == nullptr)
+    else if (writeChar == nullptr || readChar == nullptr)
         Log::warning("BLE", "discovery_failed", {{"reason", "characteristics_unavailable"}});
     else if (!switchFound)
         Log::warning("BLE", "discovery_failed", {{"reason", "notifications_unavailable"}});
     else if (!subscribed) // no nimble_error: the library does not set it for a failed write
         Log::warning("BLE", "discovery_failed", {{"reason", "subscribe_failed"}});
-    return subscribed;
+    else if (!linkIsUp)
+        Log::warning("BLE", "discovery_failed", {{"reason", "link_down"}});
+    return subscribed && linkIsUp ? writeChar : nullptr;
 }
 
 // Service discovery waits on the lock without a limit of its own. If the timer
