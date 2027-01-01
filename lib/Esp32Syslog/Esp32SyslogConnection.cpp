@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 #include <lwip/sockets.h>
+#include "EndOfStream.h"
 
 namespace {
 // A receiver that closed without reading answers our bytes with a reset. It can
@@ -35,10 +36,11 @@ bool wouldBlock() {
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
-bool hasError(int fd) {
+// Reads and clears the socket's error; -1 when it cannot be read.
+int takeError(int fd) {
     int error = 0;
     socklen_t size = sizeof(error);
-    return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0;
+    return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 ? error : -1;
 }
 } // namespace
 
@@ -55,7 +57,7 @@ bool Esp32SyslogConnection::open(const IpAddress &address, uint16_t port, uint32
     memcpy(&receiver.sin_addr.s_addr, address.octets, sizeof(address.octets));
     if (connect(fd, reinterpret_cast<sockaddr *>(&receiver), sizeof(receiver)) != 0 && errno != EINPROGRESS)
         return false;
-    return waitUntil(Ready::ToWrite, fd, deadline) && !hasError(fd);
+    return waitUntil(Ready::ToWrite, fd, deadline) && takeError(fd) == 0;
 }
 
 bool Esp32SyslogConnection::write(const std::string &data, uint32_t timeoutMs) {
@@ -88,7 +90,7 @@ bool Esp32SyslogConnection::waitForReceiverToClose(uint32_t timeoutMs) {
         return false;
     const uint32_t left = leftUntil(deadline);
     delay(left < LATE_RESET_WAIT_MS ? left : LATE_RESET_WAIT_MS);
-    return !hasError(fd);
+    return !wasResetAfterEndOfStream([this] { return takeError(fd); });
 }
 
 void Esp32SyslogConnection::close() {
