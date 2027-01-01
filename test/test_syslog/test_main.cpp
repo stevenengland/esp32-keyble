@@ -134,12 +134,17 @@ struct ClosingReceiver {
     int dataReads;    // how often it sends something before it closes
     bool closes;
     int resetAfterMs; // after the close
+    uint32_t leftMs;  // of the attempt, when the close arrives
 
     FakeClock clock{};
     uint32_t closedAt = clock.millis();
 
     bool waitToRead() { return dataReads > 0 || closes; }
-    void holdBack() { clock.advance(50); }
+    uint32_t timeLeftMs() {
+        const uint32_t spent = clock.millis() - closedAt;
+        return spent < leftMs ? leftMs - spent : 0;
+    }
+    void pause(uint32_t ms) { clock.advance(ms); }
 
     Received receive() {
         if (dataReads > 0) {
@@ -617,26 +622,31 @@ void test_a_whole_attempt_takes_at_most_2_seconds() {
 }
 
 void test_a_close_counts_only_without_a_reset_right_behind_it() {
-    // Given receivers that close at once, send something first, or never close
+    // Given receivers that close at once, close at the end of the attempt, send something first, or never close
     struct {
         int dataReads;
         bool closes;
         int resetAfterMs;
+        uint32_t leftMs;
         bool counts;
-    } cases[] = {{0, true, ClosingReceiver::NEVER, true},
-                 {2, true, ClosingReceiver::NEVER, true},
-                 {0, true, 0, false},
-                 {0, true, 20, false},
-                 {0, false, ClosingReceiver::NEVER, false}};
+    } cases[] = {{0, true, ClosingReceiver::NEVER, 1000, true},
+                 {2, true, ClosingReceiver::NEVER, 1000, true},
+                 {0, true, 0, 1000, false},
+                 {0, true, 20, 1000, false},
+                 {0, true, ClosingReceiver::NEVER, 50, true},
+                 {0, true, 10, 5, false}, // the reset would come after the end of the attempt
+                 {0, false, ClosingReceiver::NEVER, 1000, false}};
     for (const auto &expected : cases) {
-        ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs};
+        ClosingReceiver receiver{expected.dataReads, expected.closes, expected.resetAfterMs, expected.leftMs};
 
         // When the bridge waits for the close
-        const bool counts = closesWithoutReset([&] { return receiver.waitToRead(); }, [&] { receiver.holdBack(); },
-                                               [&] { return receiver.receive(); });
+        const bool counts =
+            closesWithoutReset([&] { return receiver.waitToRead(); }, [&] { return receiver.timeLeftMs(); },
+                               [&](uint32_t ms) { receiver.pause(ms); }, [&] { return receiver.receive(); });
 
-        // Then only a close without a reset is a confirmation
+        // Then only a close without a reset is a confirmation, and the attempt does not get longer
         TEST_ASSERT_EQUAL_MESSAGE(expected.counts, counts, std::to_string(expected.resetAfterMs).c_str());
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(expected.leftMs, receiver.clock.millis() - receiver.closedAt);
     }
 }
 

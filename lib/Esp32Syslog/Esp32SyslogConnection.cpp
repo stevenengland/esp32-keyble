@@ -7,9 +7,6 @@
 #include "ReceiverClose.h"
 
 namespace {
-// How long each read is held back, for a reset that comes right behind a close.
-const uint32_t LATE_RESET_WAIT_MS = 50;
-
 enum class Ready { ToRead, ToWrite };
 
 uint32_t leftUntil(uint32_t deadline) {
@@ -80,10 +77,8 @@ bool Esp32SyslogConnection::waitForReceiverToClose(uint32_t timeoutMs) {
         return false;
     return closesWithoutReset(
         [this, deadline] { return waitUntil(Ready::ToRead, fd, deadline); },
-        [deadline] {
-            const uint32_t left = leftUntil(deadline);
-            delay(left < LATE_RESET_WAIT_MS ? left : LATE_RESET_WAIT_MS);
-        },
+        [deadline] { return leftUntil(deadline); },
+        [](uint32_t ms) { delay(ms); },
         [this] {
             char unused[64];
             const int count = recv(fd, unused, sizeof(unused), 0);

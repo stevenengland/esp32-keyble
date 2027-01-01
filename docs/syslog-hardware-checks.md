@@ -106,7 +106,8 @@ receiver closes. All values are milliseconds as minimum / median / maximum.
 **Time split within the 2 seconds:** one deadline of 2000 ms for the whole
 attempt. The connect is capped at 1000 ms (the larger of 1000 ms and four times
 the worst measured connect, never above 1500 ms). Writing and waiting for the
-close share whatever remains.
+close share whatever remains. A close in the last 50 ms does not count: the wait
+for a late reset would not fit any more.
 
 These times are for a receiver on the same network.
 
