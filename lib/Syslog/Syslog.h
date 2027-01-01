@@ -27,8 +27,8 @@ struct SyslogConfig {
 class Syslog {
 public:
     // The memory must be aligned to 8 bytes and is used as long as the client lives.
-    Syslog(SyslogConfig config, void *memory, size_t memorySize, Clock &clock, SyslogConnection &connection,
-           HostLookup &lookup);
+    Syslog(SyslogConfig config, void *memory, size_t memorySize, LogBuffer::OldLines oldLines, Clock &clock,
+           SyslogConnection &connection, HostLookup &lookup);
 
     // From any task. Only copies the line: it never sends and never logs.
     void append(Log::Level level, const std::string &line);

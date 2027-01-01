@@ -1,5 +1,10 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <random>
 #include <string>
 #include <unity.h>
 #include <vector>
@@ -16,18 +21,26 @@ const uint32_t SECOND_MS = 1000;
 const std::string SERVER_ADDRESS = "192.0.2.1";
 const std::string SERVER_NAME = "syslog.example";
 
+using Memory = std::array<uint8_t, SYSLOG_BUFFER_BYTES>;
+
 // The syslog client on a fake network, wired to the log the way src/main.cpp does it.
 struct SyslogOnFakeNetwork {
     FakeClock clock;
     FakeSyslogConnection receiver{clock};
     FakeHostLookup lookup;
-    alignas(8) uint8_t memory[SYSLOG_BUFFER_BYTES];
+    alignas(8) Memory memory;
     std::vector<std::string> serial; // every line, as on the serial port
     Syslog syslog;
 
     explicit SyslogOnFakeNetwork(Log::Level level = Log::Level::Info, const std::string &host = SERVER_ADDRESS,
                                  size_t memorySize = SYSLOG_BUFFER_BYTES)
-        : syslog({host, 514, level, "esp32-keyble", "keyble-a1b2c3"}, memory, memorySize, clock, receiver, lookup) {
+        : SyslogOnFakeNetwork(Memory(), LogBuffer::OldLines::Drop, level, host, memorySize) {}
+
+    // The next start of a bridge that left this in its memory.
+    SyslogOnFakeNetwork(const Memory &left, LogBuffer::OldLines oldLines, Log::Level level = Log::Level::Info,
+                        const std::string &host = SERVER_ADDRESS, size_t memorySize = SYSLOG_BUFFER_BYTES)
+        : memory(left), syslog({host, 514, level, "esp32-keyble", "keyble-a1b2c3"}, memory.data(), memorySize, oldLines,
+                               clock, receiver, lookup) {
         Log::setSink([this](Log::Level lineLevel, const std::string &line) {
             serial.push_back(line);
             syslog.append(lineLevel, line);
@@ -69,8 +82,8 @@ uint32_t seqOf(const std::string &line) {
     return std::stoul(line.substr(at + name.size()));
 }
 
-// Memory for about 17 test lines.
-const size_t SMALL_BUFFER_BYTES = 1024;
+// Memory for about 15 test lines.
+const size_t SMALL_BUFFER_BYTES = 1064;
 
 // The value of count= in a lines_dropped line.
 uint32_t droppedCountOf(const std::string &line) {
@@ -78,6 +91,13 @@ uint32_t droppedCountOf(const std::string &line) {
     const size_t at = line.find(name);
     TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "no lines_dropped line");
     return std::stoul(line.substr(at + name.size()));
+}
+
+// What a bridge leaves in its memory when it stops after `run`.
+Memory memoryAfter(const std::function<void(SyslogOnFakeNetwork &)> &run, size_t memorySize = SYSLOG_BUFFER_BYTES) {
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_ADDRESS, memorySize);
+    run(net);
+    return net.memory;
 }
 
 const IpAddress FOUND_ADDRESS = {{198, 51, 100, 7}};
@@ -896,6 +916,106 @@ void test_the_default_device_name_ends_with_the_last_three_bytes_of_the_mac_addr
     TEST_ASSERT_EQUAL_STRING("keyble-0ab1c2", defaultDeviceName(mac).c_str());
 }
 
+void test_unsent_lines_are_sent_first_after_a_restart_and_the_numbers_go_on() {
+    // Given three lines that were not sent before a crash at 100 seconds
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.clock.advance(99 * SECOND_MS);
+        net.logLines(1, 3);
+    });
+
+    // When the bridge starts again and logs its first line
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    Log::warning("Boot", "started", {{"reset_reason", "crash"}});
+    net.syslog.deliver();
+
+    // Then the old lines come first with their own uptime, the numbers go on, and the uptime starts again
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(4, lines.size());
+    TEST_ASSERT_TRUE(contains(lines.at(0), " n=1 uptime=100.000 seq=1"));
+    TEST_ASSERT_TRUE(contains(lines.at(1), " n=2 uptime=100.000 seq=2"));
+    TEST_ASSERT_TRUE(contains(lines.at(2), " n=3 uptime=100.000 seq=3"));
+    TEST_ASSERT_EQUAL_STRING("level=warning area=Boot event=started reset_reason=crash uptime=1.000 seq=4",
+                             lines.at(3).c_str());
+}
+
+void test_lines_that_arrived_before_a_restart_are_neither_sent_again_nor_reported_as_dropped() {
+    // Given two lines that arrived, three logged while they were sent, and a restart right after that
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) {
+        net.logLines(1, 2);
+        net.receiver.duringWrite = [&net] { net.logLines(3, 5); };
+        net.syslog.deliver();
+    });
+
+    // When the bridge starts again and delivers
+    SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep);
+    net.syslog.deliver();
+
+    // Then exactly the three lines arrive
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(3, lines.size());
+    TEST_ASSERT_TRUE(contains(lines.at(0), " n=3 "));
+    TEST_ASSERT_EQUAL(3, seqOf(lines.at(0)));
+    TEST_ASSERT_EQUAL(5, seqOf(lines.at(2)));
+}
+
+void test_after_a_power_on_the_buffer_is_empty_and_the_numbers_start_again() {
+    // Given unsent lines that are still in memory, and a start after a power-on
+    const Memory left = memoryAfter([](SyslogOnFakeNetwork &net) { net.logLines(1, 3); });
+    Memory leftAfterPowerOn;
+    {
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Drop);
+        net.syslog.deliver();
+        TEST_ASSERT_EQUAL(0, net.receiver.batches.size());
+        leftAfterPowerOn = net.memory;
+    }
+
+    // When the bridge crashes before it logged a line, starts again and logs one
+    SyslogOnFakeNetwork net(leftAfterPowerOn, LogBuffer::OldLines::Keep);
+    net.logLines(4, 4);
+    net.syslog.deliver();
+
+    // Then the old lines did not come back, and the line has number 1
+    const std::vector<std::string> lines = net.receiver.linesOf(0);
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_TRUE(contains(lines.at(0), " n=4 uptime=1.000 seq=1"));
+}
+
+void test_an_append_that_a_crash_interrupts_leaves_the_lines_before_or_after_it() {
+    // Given the memory of a full buffer after the oldest lines made room, and after the new line is complete
+    Memory during;
+    const Memory after = memoryAfter(
+        [&](SyslogOnFakeNetwork &net) {
+            net.logLines(1, 40);
+            net.clock.whileReading = [&] { during = net.memory; };
+            net.logLines(41, 41);
+            net.clock.whileReading = nullptr;
+        },
+        SMALL_BUFFER_BYTES);
+
+    // When the crash comes at any point of the writing: first the line behind the state, then the state
+    for (size_t at = 0; at <= SMALL_BUFFER_BYTES; at++) {
+        Memory left = during;
+        std::copy(after.begin() + at, after.begin() + SMALL_BUFFER_BYTES, left.begin() + at);
+        SyslogOnFakeNetwork net(left, LogBuffer::OldLines::Keep, Log::Level::Info, SERVER_ADDRESS, SMALL_BUFFER_BYTES);
+        net.syslog.deliver();
+
+        // Then all lines are there, without or with the new one, and each is unchanged
+        const std::vector<std::string> lines = net.receiver.linesOf(0);
+        const uint32_t dropped = droppedCountOf(lines.at(0));
+        const uint32_t last = seqOf(lines.back());
+        TEST_ASSERT_TRUE(last == 41 || last == 40);
+        TEST_ASSERT_TRUE(at > 0 || last == 41);
+        TEST_ASSERT_TRUE(at < SMALL_BUFFER_BYTES || last == 40);
+        TEST_ASSERT_EQUAL(last - dropped, lines.size() - 1);
+        TEST_ASSERT_GREATER_THAN(10, lines.size());
+        for (size_t i = 1; i < lines.size(); i++) {
+            const std::string number = Log::decimal(dropped + i);
+            TEST_ASSERT_EQUAL_STRING(("level=info area=Log event=test_line n=" + number + " uptime=1.000 seq=" + number).c_str(),
+                                     lines.at(i).c_str());
+        }
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -940,5 +1060,9 @@ int main() {
     RUN_TEST(test_a_name_that_breaks_the_message_header_fails_the_build);
     RUN_TEST(test_the_settings_have_their_defaults);
     RUN_TEST(test_the_default_device_name_ends_with_the_last_three_bytes_of_the_mac_address);
+    RUN_TEST(test_unsent_lines_are_sent_first_after_a_restart_and_the_numbers_go_on);
+    RUN_TEST(test_lines_that_arrived_before_a_restart_are_neither_sent_again_nor_reported_as_dropped);
+    RUN_TEST(test_after_a_power_on_the_buffer_is_empty_and_the_numbers_start_again);
+    RUN_TEST(test_an_append_that_a_crash_interrupts_leaves_the_lines_before_or_after_it);
     return UNITY_END();
 }

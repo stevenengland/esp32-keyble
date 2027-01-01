@@ -12,6 +12,10 @@
 // outside. Every line gets the next number, so a gap in the numbers means lost
 // lines. When the block is full, the oldest lines make room. Usable from any
 // task; the lock is held only while a line is copied.
+//
+// A restart keeps the lines and their numbers when the block is not cleared. The
+// clock starts again, so a kept line carries the uptime of the start that logged
+// it. A crash in the middle of a change leaves the state before or after it.
 class LogBuffer {
 public:
     struct Line {
@@ -21,9 +25,11 @@ public:
         std::string text;
     };
     static const size_t MAX_LINE_BYTES = 512; // the rest is cut off
+    // What to do with the lines in the block: drop them all, or keep what passes the checks.
+    enum class OldLines { Drop, Keep };
 
-    // The block must be aligned to 8 bytes. All state is in it, without pointers.
-    LogBuffer(void *memory, size_t size, Clock &clock);
+    // The block must be aligned to 8 bytes. All state that is kept is in it, without pointers.
+    LogBuffer(void *memory, size_t size, Clock &clock, OldLines oldLines);
 
     void append(Log::Level level, const std::string &text);
 
@@ -42,12 +48,35 @@ public:
     void discard(uint32_t lastSeq);
 
 private:
-    struct State;
     struct Header;
-    State &state;
-    uint8_t *ring;
-    size_t ringSize;
+    // All that survives a restart, besides the records behind it. Fixed-size
+    // numbers only, without padding and without pointers.
+    struct State {
+        uint32_t version;
+        uint32_t start;         // offset of the oldest record
+        uint32_t used;          // bytes of all records
+        uint32_t oldestSeq;     // equal to nextSeq when there is no record
+        uint32_t nextSeq;
+        uint32_t nextToDeliver;
+        uint32_t number;        // counts the commits; the copy with the higher one is newer
+        uint32_t checksum;      // over all fields before it
+    };
+    static const int COPIES = 2;
+
+    static uint32_t checksumOf(const State &state);
+    bool restore();
+    void commit();
+    void removeOldest();
+    void removeUpTo(uint32_t lastSeq);
+    uint64_t followedMillis();
+
+    State state;
+    State *const copies; // in the block, written in turn
+    uint8_t *const ring;
+    const size_t ringSize;
     Clock &clock;
+    uint32_t lastMillis = 0; // the last clock reading
+    uint32_t clockWraps = 0; // how often the clock started again
     Mutex mutex;
 };
 

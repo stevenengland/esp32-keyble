@@ -8,7 +8,11 @@
 // the way the BLE stack and the lock worker keep running while the board sleeps.
 class FakeClock : public Clock {
 public:
-    uint32_t millis() override { return now; }
+    uint32_t millis() override {
+        if (whileReading)
+            whileReading();
+        return now;
+    }
 
     void delay(uint32_t ms) override {
         now += ms;
@@ -19,6 +23,7 @@ public:
     void advance(uint32_t ms) { now += ms; }
 
     std::function<void()> whileWaiting;
+    std::function<void()> whileReading; // what happens while another part reads the clock
 
 private:
     uint32_t now = 1000;

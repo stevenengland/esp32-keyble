@@ -202,7 +202,8 @@ std::string syslogDeviceName()
 void sendLogToSyslog()
 {
   syslogClient = new Syslog({SYSLOG_HOST, SYSLOG_PORT, SyslogSettings::level(SYSLOG_LEVEL), SYSLOG_APP_NAME, syslogDeviceName()},
-                            syslogMemory, sizeof(syslogMemory), arduinoClock, syslogConnection, hostLookup);
+                            syslogMemory, sizeof(syslogMemory), LogBuffer::OldLines::Drop,
+                            arduinoClock, syslogConnection, hostLookup);
   Log::setSink([](Log::Level level, const std::string &line) {
     Log::writeToConsole(level, line);
     syslogClient->append(level, line);

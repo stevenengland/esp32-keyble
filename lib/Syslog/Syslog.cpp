@@ -52,9 +52,9 @@ std::string defaultDeviceName(const uint8_t (&mac)[6]) {
     return name;
 }
 
-Syslog::Syslog(SyslogConfig config, void *memory, size_t memorySize, Clock &clock, SyslogConnection &connection,
-               HostLookup &lookup)
-    : config(config), buffer(memory, memorySize, clock), clock(clock), connection(connection), lookup(lookup),
+Syslog::Syslog(SyslogConfig config, void *memory, size_t memorySize, LogBuffer::OldLines oldLines, Clock &clock,
+               SyslogConnection &connection, HostLookup &lookup)
+    : config(config), buffer(memory, memorySize, clock, oldLines), clock(clock), connection(connection), lookup(lookup),
       address(), hostIsAddress(parseAddress(this->config.host, address)), addressIsKnown(hostIsAddress) {}
 
 void Syslog::append(Log::Level level, const std::string &line) {
