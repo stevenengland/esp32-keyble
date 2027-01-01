@@ -5,6 +5,7 @@
 namespace {
 const uint32_t OPEN_TIMEOUT_MS = 1000;
 const uint32_t ATTEMPT_TIMEOUT_MS = 2000; // open, write and the wait for the close together
+const uint32_t LOOKUP_TIMEOUT_MS = 5000;  // a silent name server is reported only after about 21 s
 const uint32_t FIRST_RETRY_DELAY_MS = 5000;
 const uint32_t LONGEST_RETRY_DELAY_MS = 60000;
 const int FACILITY_LOCAL0 = 16;
@@ -42,10 +43,9 @@ std::string uptimeText(uint64_t uptimeMs) {
 } // namespace
 
 Syslog::Syslog(SyslogConfig config, void *memory, size_t memorySize, Clock &clock, SyslogConnection &connection,
-               HostLookup &)
-    : config(config), buffer(memory, memorySize, clock), clock(clock), connection(connection), address() {
-    parseAddress(this->config.host, address);
-}
+               HostLookup &lookup)
+    : config(config), buffer(memory, memorySize, clock), clock(clock), connection(connection), lookup(lookup),
+      address(), hostIsAddress(parseAddress(this->config.host, address)), addressIsKnown(hostIsAddress) {}
 
 void Syslog::append(Log::Level level, const std::string &line) {
     // The levels are declared from the most severe one to the least severe.
@@ -55,12 +55,34 @@ void Syslog::append(Log::Level level, const std::string &line) {
     buffer.append(level, line);
 }
 
+void Syslog::networkJoined() {
+    if (addressIsKnown)
+        return;
+    if (lookupRuns) {
+        const HostLookup::Result result = pollLookup();
+        if (result == HostLookup::Result::Found)
+            return;
+        if (result == HostLookup::Result::Pending) {
+            // The time without WiFi does not count.
+            if (awaitsAnswer)
+                awaitLookup();
+            return;
+        }
+    }
+    // A failure without WiFi says nothing about the name: ask again, and count nothing.
+    startLookup();
+}
+
+bool Syslog::waitsForAddress() {
+    return lookupRuns && pollLookup() == HostLookup::Result::Pending && awaitsAnswer && !isLookupLate();
+}
+
 void Syslog::deliver() {
     buffer.followClock();
     if (!isDue())
         return;
     const Batch batch = nextBatch();
-    if (batch.messages.empty())
+    if (batch.messages.empty() || !findAddress())
         return;
     const char *reason = send(batch);
     if (reason == NOT_CONFIRMED)
@@ -88,6 +110,58 @@ void Syslog::forgetTries() {
     unconfirmedTries = 0;
 }
 
+// True when the server's address is known, else the lookup goes on.
+bool Syslog::findAddress() {
+    if (addressIsKnown)
+        return true;
+    const HostLookup::Result result = lookupRuns ? pollLookup() : HostLookup::Result::Failed;
+    if (result == HostLookup::Result::Found)
+        return true;
+    if (!awaitsAnswer) {
+        // A late lookup that still runs is awaited once more.
+        if (result == HostLookup::Result::Pending)
+            awaitLookup();
+        else
+            startLookup();
+    } else if (result == HostLookup::Result::Failed) {
+        giveUpLookup("lookup_failed");
+    } else if (isLookupLate()) {
+        giveUpLookup("lookup_timeout");
+    }
+    return false;
+}
+
+void Syslog::giveUpLookup(const char *reason) {
+    awaitsAnswer = false;
+    failed(reason);
+}
+
+void Syslog::awaitLookup() {
+    awaitsAnswer = true;
+    lookupStartedAt = clock.millis();
+}
+
+bool Syslog::isLookupLate() {
+    return clock.millis() - lookupStartedAt >= LOOKUP_TIMEOUT_MS;
+}
+
+void Syslog::startLookup() {
+    lookup.start(config.host);
+    lookupRuns = true;
+    awaitLookup();
+}
+
+// The answer so far; a found address is kept.
+HostLookup::Result Syslog::pollLookup() {
+    const HostLookup::Result result = lookup.poll(address);
+    lookupRuns = result == HostLookup::Result::Pending;
+    if (result == HostLookup::Result::Found) {
+        addressIsKnown = true;
+        awaitsAnswer = false;
+    }
+    return result;
+}
+
 // Unsigned arithmetic, so that the clock may wrap.
 bool Syslog::isDue() {
     return retryDelayMs == 0 || clock.millis() - failedAt >= retryDelayMs;
@@ -96,6 +170,7 @@ bool Syslog::isDue() {
 void Syslog::failed(const char *reason) {
     retryDelayMs = retryDelayMs == 0 ? FIRST_RETRY_DELAY_MS : std::min(2 * retryDelayMs, LONGEST_RETRY_DELAY_MS);
     failedAt = clock.millis();
+    addressIsKnown = hostIsAddress; // a name is looked up again
     // Only the change is logged, or the failures would fill the buffer.
     if (isFailing)
         return;

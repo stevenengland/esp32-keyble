@@ -34,6 +34,10 @@ public:
     void append(Log::Level level, const std::string &line);
 
     // From the loop task only.
+    // A server given by name can be looked up now. A lookup that still runs gets its full time again.
+    void networkJoined();
+    // True while the lookup has no answer and is not late. Never blocks.
+    bool waitsForAddress();
     // At most one attempt, at most 2 seconds. Does nothing when no line waits or the retry is not due.
     void deliver();
 
@@ -44,6 +48,12 @@ private:
     };
 
     bool isDue();
+    bool findAddress();
+    void startLookup();
+    void awaitLookup();
+    void giveUpLookup(const char *reason);
+    bool isLookupLate();
+    HostLookup::Result pollLookup();
     Batch nextBatch();
     std::string frame(Log::Level level, const std::string &text, uint64_t uptimeMs, uint32_t seq) const;
     const char *send(const Batch &batch); // null when the receiver confirmed, else the reason
@@ -56,8 +66,14 @@ private:
     LogBuffer buffer;
     Clock &clock;
     SyslogConnection &connection;
+    HostLookup &lookup;
 
     IpAddress address;
+    bool hostIsAddress;
+    bool addressIsKnown;
+    bool lookupRuns = false;   // started, and its answer not read yet
+    bool awaitsAnswer = false; // the current attempt still waits for it
+    uint32_t lookupStartedAt = 0;
 
     bool isFailing = false;
     uint32_t retryDelayMs = 0; // 0: no failure to wait for

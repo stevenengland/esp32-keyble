@@ -76,6 +76,8 @@ uint32_t droppedCountOf(const std::string &line) {
     TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "no lines_dropped line");
     return std::stoul(line.substr(at + name.size()));
 }
+
+const IpAddress FOUND_ADDRESS = {{198, 51, 100, 7}};
 } // namespace
 
 void setUp() {}
@@ -542,6 +544,234 @@ void test_a_whole_attempt_takes_at_most_2_seconds() {
     }
 }
 
+void test_an_ip_address_needs_no_lookup() {
+    // Given a server given by address
+    SyslogOnFakeNetwork net;
+
+    // When WiFi joins and a line is delivered
+    net.syslog.networkJoined();
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+    net.logLines(1, 1);
+    net.syslog.deliver();
+
+    // Then the line arrived and no name was looked up
+    TEST_ASSERT_EQUAL(1, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(0, net.lookup.started.size());
+}
+
+void test_text_that_is_no_ip_address_is_looked_up_as_a_name() {
+    // Given
+    for (const std::string &host : {SERVER_NAME, std::string("192.0.2"), std::string("192.0.2.256"),
+                                    std::string("192.0.2.1.example"), std::string("192..2.1")}) {
+        SyslogOnFakeNetwork net(Log::Level::Info, host);
+
+        // When WiFi joins
+        net.syslog.networkJoined();
+
+        // Then the whole text is looked up
+        TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+        TEST_ASSERT_EQUAL_STRING(host.c_str(), net.lookup.started[0].c_str());
+    }
+}
+
+void test_a_name_is_looked_up_without_waiting_and_its_address_is_used() {
+    // Given a server given by name, and a line that waits
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    const uint32_t start = net.clock.millis();
+
+    // When WiFi joins and there is no answer yet
+    net.syslog.networkJoined();
+    TEST_ASSERT_TRUE(net.syslog.waitsForAddress());
+    net.syslog.deliver();
+
+    // Then nothing is tried and no time was spent
+    TEST_ASSERT_EQUAL(0, net.receiver.attemptTimes.size());
+    TEST_ASSERT_EQUAL(0, net.clock.millis() - start);
+
+    // And with the answer the line goes to that address
+    net.lookup.answerWith(FOUND_ADDRESS);
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+    net.syslog.deliver();
+    TEST_ASSERT_EQUAL(1, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(198, net.receiver.address.octets[0]);
+    TEST_ASSERT_EQUAL(7, net.receiver.address.octets[3]);
+}
+
+void test_the_address_is_kept_until_a_delivery_fails() {
+    // Given a name whose address was found and used
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.syslog.networkJoined();
+    net.lookup.answerWith(FOUND_ADDRESS);
+    net.logLines(1, 1);
+    net.syslog.deliver();
+
+    // When the next delivery works, WiFi joins again and then a delivery fails
+    net.logLines(2, 2);
+    net.syslog.networkJoined();
+    net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+    net.receiver.behavior = Behavior::RefusesConnection;
+    net.logLines(3, 3);
+    net.deliverAfter(SECOND_MS);
+
+    // Then the name is looked up again for the next attempt, not before
+    net.deliverAfter(4 * SECOND_MS);
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+    net.deliverAfter(SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+}
+
+void test_no_answer_after_5_seconds_is_a_failed_attempt_and_a_late_answer_is_used() {
+    // Given a lookup without an answer
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+    net.deliverAfter(4999);
+    TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_failed"));
+
+    // When 5 seconds have passed
+    net.deliverAfter(1);
+
+    // Then that is a failed attempt, and the wait for the next one has begun
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_timeout"));
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+
+    // And an answer that comes late is used by the next attempt, without a second lookup
+    net.lookup.answerWith(FOUND_ADDRESS);
+    net.deliverAfter(4999);
+    TEST_ASSERT_EQUAL(0, net.receiver.attemptTimes.size());
+    net.deliverAfter(1);
+    TEST_ASSERT_EQUAL(1, net.receiver.batches.size());
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+}
+
+void test_only_one_lookup_runs_at_a_time() {
+    // Given a name server that never answers
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+
+    // When the bridge offers a delivery every second for a minute and WiFi joins again
+    for (int second = 0; second < 60; second++) {
+        net.deliverAfter(SECOND_MS);
+        if (second == 30)
+            net.syslog.networkJoined();
+    }
+
+    // Then the first lookup is the only one
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+
+    // And once it ended without an address, a new one starts with the next attempt
+    net.lookup.fail();
+    net.deliverAfter(60 * SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+    TEST_ASSERT_EQUAL(0, net.lookup.startedWhileRunning);
+}
+
+void test_an_unknown_name_is_a_failed_attempt() {
+    // Given a lookup that runs
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+
+    // When it ends without an address
+    net.lookup.fail();
+    net.syslog.deliver();
+
+    // Then that is logged, and the name is tried again after 5 seconds
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_failed"));
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+    net.deliverAfter(5 * SECOND_MS);
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+}
+
+void test_time_without_wifi_does_not_count_against_a_lookup() {
+    // Given a lookup without an answer when a lock session switches WiFi off for 30 seconds
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+    net.clock.advance(30 * SECOND_MS);
+
+    // When WiFi joins again
+    net.syslog.networkJoined();
+
+    // Then the lookup gets its full time again and is no failure yet
+    TEST_ASSERT_TRUE(net.syslog.waitsForAddress());
+    net.deliverAfter(4999);
+    TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_failed"));
+    net.deliverAfter(1);
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_timeout"));
+}
+
+void test_a_lookup_that_failed_without_wifi_starts_again_with_the_join() {
+    // Given a lookup that ended without an address while a lock session had WiFi switched off
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+    net.clock.advance(30 * SECOND_MS);
+    net.lookup.fail();
+
+    // When WiFi joins again
+    net.syslog.networkJoined();
+
+    // Then the name is asked again, with its full time, and that was no failed attempt
+    TEST_ASSERT_EQUAL(2, net.lookup.started.size());
+    TEST_ASSERT_TRUE(net.syslog.waitsForAddress());
+    net.deliverAfter(4999);
+    TEST_ASSERT_EQUAL(0, net.serialLinesWith("event=delivery_failed"));
+    net.lookup.answerWith(FOUND_ADDRESS);
+    net.syslog.deliver();
+    TEST_ASSERT_EQUAL(1, net.receiver.batches.size());
+}
+
+void test_a_delivery_starts_the_lookup_when_the_join_was_not_noticed() {
+    // Given a name that nobody asked for yet
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+
+    // When a delivery is offered
+    net.syslog.deliver();
+
+    // Then the lookup starts
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+}
+
+void test_a_lookup_that_is_still_silent_at_the_next_attempt_is_awaited_again() {
+    // Given a lookup that was too late for one attempt
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+    net.deliverAfter(5 * SECOND_MS);
+
+    // When the next attempt is due
+    net.deliverAfter(5 * SECOND_MS);
+
+    // Then it waits for the same lookup, for 5 seconds again
+    TEST_ASSERT_TRUE(net.syslog.waitsForAddress());
+    net.clock.advance(4999);
+    TEST_ASSERT_TRUE(net.syslog.waitsForAddress());
+    net.clock.advance(1);
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+    TEST_ASSERT_EQUAL(1, net.lookup.started.size());
+}
+
+void test_an_unknown_name_is_still_reported_after_the_wait_for_its_address_saw_the_answer() {
+    // Given a lookup that ended without an address while its answer was waited for
+    SyslogOnFakeNetwork net(Log::Level::Info, SERVER_NAME);
+    net.logLines(1, 1);
+    net.syslog.networkJoined();
+    net.lookup.fail();
+    TEST_ASSERT_FALSE(net.syslog.waitsForAddress());
+
+    // When a delivery is offered
+    net.syslog.deliver();
+
+    // Then the failure is logged
+    TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_failed"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -566,5 +796,17 @@ int main() {
     RUN_TEST(test_a_new_batch_has_three_tries_of_its_own_when_the_unconfirmed_one_was_evicted);
     RUN_TEST(test_retries_wait_5_seconds_doubling_to_60_and_start_again_after_a_success);
     RUN_TEST(test_a_whole_attempt_takes_at_most_2_seconds);
+    RUN_TEST(test_an_ip_address_needs_no_lookup);
+    RUN_TEST(test_text_that_is_no_ip_address_is_looked_up_as_a_name);
+    RUN_TEST(test_a_name_is_looked_up_without_waiting_and_its_address_is_used);
+    RUN_TEST(test_the_address_is_kept_until_a_delivery_fails);
+    RUN_TEST(test_no_answer_after_5_seconds_is_a_failed_attempt_and_a_late_answer_is_used);
+    RUN_TEST(test_only_one_lookup_runs_at_a_time);
+    RUN_TEST(test_an_unknown_name_is_a_failed_attempt);
+    RUN_TEST(test_time_without_wifi_does_not_count_against_a_lookup);
+    RUN_TEST(test_a_lookup_that_failed_without_wifi_starts_again_with_the_join);
+    RUN_TEST(test_a_delivery_starts_the_lookup_when_the_join_was_not_noticed);
+    RUN_TEST(test_a_lookup_that_is_still_silent_at_the_next_attempt_is_awaited_again);
+    RUN_TEST(test_an_unknown_name_is_still_reported_after_the_wait_for_its_address_saw_the_answer);
     return UNITY_END();
 }
