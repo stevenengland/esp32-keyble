@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <unity.h>
 #include <vector>
@@ -6,6 +7,7 @@
 #include "FakeSyslogNetwork.h"
 #include "Log.h"
 #include "Syslog.h"
+#include "SyslogSettings.h"
 
 namespace {
 using Behavior = FakeSyslogConnection::Behavior;
@@ -78,6 +80,20 @@ uint32_t droppedCountOf(const std::string &line) {
 }
 
 const IpAddress FOUND_ADDRESS = {{198, 51, 100, 7}};
+
+// What the compiler says about the settings header with these macros; empty when it accepts them.
+// The tests run in the project folder.
+std::string compileSettingsWith(const std::string &macros) {
+    const std::string command =
+        "g++ -std=c++11 -fsyntax-only -x c++ -Ilib/Platform " + macros + " lib/Syslog/SyslogSettings.h 2>&1";
+    FILE *compiler = popen(command.c_str(), "r");
+    TEST_ASSERT_NOT_NULL(compiler);
+    std::string output;
+    char part[256];
+    while (fgets(part, sizeof(part), compiler))
+        output += part;
+    return pclose(compiler) == 0 ? "" : output;
+}
 } // namespace
 
 void setUp() {}
@@ -772,6 +788,50 @@ void test_an_unknown_name_is_still_reported_after_the_wait_for_its_address_saw_t
     TEST_ASSERT_EQUAL(1, net.serialLinesWith("event=delivery_failed reason=lookup_failed"));
 }
 
+void test_a_level_that_is_not_allowed_fails_the_build_with_a_clear_message() {
+    const std::string message = "SYSLOG_LEVEL must be error, warning, info or debug, in quotes";
+    for (const char *level : {"trace", "verbose", "INFO", ""})
+        TEST_ASSERT_TRUE_MESSAGE(
+            contains(compileSettingsWith(std::string("-DSYSLOG_LEVEL='\"") + level + "\"'"), message), level);
+}
+
+void test_every_allowed_level_and_no_level_build() {
+    TEST_ASSERT_EQUAL_STRING("", compileSettingsWith("").c_str());
+    for (const char *level : {"error", "warning", "info", "debug"})
+        TEST_ASSERT_EQUAL_STRING("", compileSettingsWith(std::string("-DSYSLOG_LEVEL='\"") + level + "\"'").c_str());
+}
+
+void test_an_empty_server_fails_the_build() {
+    TEST_ASSERT_TRUE(contains(compileSettingsWith("-DSYSLOG_HOST='\"\"'"), "SYSLOG_HOST is empty"));
+    TEST_ASSERT_EQUAL_STRING("", compileSettingsWith("-DSYSLOG_HOST='\"192.0.2.1\"'").c_str());
+}
+
+void test_every_level_name_stands_for_its_level() {
+    TEST_ASSERT_TRUE(SyslogSettings::level("error") == Log::Level::Error);
+    TEST_ASSERT_TRUE(SyslogSettings::level("warning") == Log::Level::Warning);
+    TEST_ASSERT_TRUE(SyslogSettings::level("info") == Log::Level::Info);
+    TEST_ASSERT_TRUE(SyslogSettings::level("debug") == Log::Level::Debug);
+}
+
+void test_a_name_that_breaks_the_message_header_fails_the_build() {
+    const struct {
+        const char *setting;
+        size_t maxLength;
+    } names[] = {{"SYSLOG_APP_NAME", 48}, {"SYSLOG_HOSTNAME", 255}};
+    for (const auto &name : names) {
+        const std::string message = std::string(name.setting) + " must be 1 to " + std::to_string(name.maxLength);
+        const auto compileWith = [&](const std::string &value) {
+            return compileSettingsWith(std::string("-D") + name.setting + "='\"" + value + "\"'");
+        };
+        // A space, a byte that is not ASCII, a control character, nothing, and one character too many
+        for (const std::string &value : {std::string("front door"), std::string("t\xC3\xBCr"), std::string("a\\tb"),
+                                         std::string(), std::string(name.maxLength + 1, 'a')})
+            TEST_ASSERT_TRUE_MESSAGE(contains(compileWith(value), message), value.c_str());
+        TEST_ASSERT_EQUAL_STRING("", compileWith("front-door.1").c_str());
+        TEST_ASSERT_EQUAL_STRING("", compileWith(std::string(name.maxLength, 'a')).c_str());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_log_line_arrives_as_a_counted_rfc5424_message);
@@ -808,5 +868,10 @@ int main() {
     RUN_TEST(test_a_delivery_starts_the_lookup_when_the_join_was_not_noticed);
     RUN_TEST(test_a_lookup_that_is_still_silent_at_the_next_attempt_is_awaited_again);
     RUN_TEST(test_an_unknown_name_is_still_reported_after_the_wait_for_its_address_saw_the_answer);
+    RUN_TEST(test_a_level_that_is_not_allowed_fails_the_build_with_a_clear_message);
+    RUN_TEST(test_every_allowed_level_and_no_level_build);
+    RUN_TEST(test_an_empty_server_fails_the_build);
+    RUN_TEST(test_every_level_name_stands_for_its_level);
+    RUN_TEST(test_a_name_that_breaks_the_message_header_fails_the_build);
     return UNITY_END();
 }
