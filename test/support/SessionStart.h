@@ -79,17 +79,4 @@ inline void bootWithUnknownLockState(BridgeOnFakeBoard &board) {
     board.lock.inRange = true;
 }
 
-inline const uint8_t CONNECTION_REQUEST = 0x02; // the type of a message to the lock
-inline const uint8_t STATUS_REQUEST = 0x82;
-inline const uint8_t MOVEMENT = 0x87;
-
-// How many messages of this type the lock has received.
-inline int messagesTo(const FakeSmartLock &lock, uint8_t type) {
-    int messages = 0;
-    for (const std::string &message : lock.receivedMessages)
-        if (static_cast<uint8_t>(message[0]) == type)
-            messages++;
-    return messages;
-}
-
 #endif // TEST_SUPPORT_SESSION_START_H

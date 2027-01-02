@@ -43,8 +43,8 @@ void test_the_lock_is_checked_60_minutes_after_the_end_of_any_session_with_a_cle
 
         // Then one status session brings the new state, and the lock got nothing but a status request
         TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
-        TEST_ASSERT_EQUAL(1, messagesTo(start.board.lock, STATUS_REQUEST));
-        TEST_ASSERT_EQUAL(0, messagesTo(start.board.lock, MOVEMENT));
+        TEST_ASSERT_EQUAL(1, start.board.lock.countMessages(FakeSmartLock::STATUS_REQUEST));
+        TEST_ASSERT_EQUAL(0, start.board.lock.countMessages(FakeSmartLock::COMMAND));
         const std::vector<std::string> expected = {"open"};
         TEST_ASSERT_TRUE(expected == start.board.publishedOn("/lock_state"));
     }
@@ -76,43 +76,6 @@ void test_a_command_that_arrives_before_wifi_goes_off_takes_the_place_of_a_check
 
             // Then only the command runs, and the next check waits for its time
             TEST_ASSERT_EQUAL_STRING(command.second, start.sessions().c_str());
-        }
-    }
-}
-
-void test_a_toggle_that_takes_the_place_of_a_check_moves_nothing_before_a_clear_answer() {
-    const struct {
-        uint8_t lockStatus;
-        bool inRange;
-        const char *sessions;
-        uint8_t after;
-    } cases[] = {
-        {FakeSmartLock::STATUS_LOCKED, true, "status toggle", FakeSmartLock::STATUS_UNLOCKED},
-        {FakeSmartLock::STATUS_UNLOCKED, true, "status toggle", FakeSmartLock::STATUS_LOCKED},
-        {FakeSmartLock::STATUS_OPEN, true, "status toggle", FakeSmartLock::STATUS_LOCKED},
-        {0, true, "status", 0}, // in range, but it does not know its state
-        {1, true, "status", 1}, // moving
-        {FakeSmartLock::STATUS_LOCKED, false, "status", FakeSmartLock::STATUS_LOCKED},
-    };
-    for (const auto &expected : cases) {
-        for (int step = 1; step <= SessionStart::STEPS; step++) {
-            // Given a bridge that lost track of the lock state and starts a check
-            CheckStart start(expected.lockStatus, false);
-            start.board.lock.inRange = expected.inRange;
-
-            // When "toggle" arrives in one of the steps before WiFi goes off
-            start.run(step, [&] { start.board.mqtt.receive("5"); });
-            start.board.runUntil([&] { return start.board.wifi.enabled; });
-
-            // Then this session only asks for the state
-            TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
-            TEST_ASSERT_EQUAL(0, messagesTo(start.board.lock, MOVEMENT));
-
-            // And the lock moves only when it gave a clear answer, away from that state
-            start.finish();
-            TEST_ASSERT_EQUAL_STRING(expected.sessions, start.sessions().c_str());
-            TEST_ASSERT_EQUAL(expected.lockStatus == expected.after ? 0 : 1, messagesTo(start.board.lock, MOVEMENT));
-            TEST_ASSERT_EQUAL(expected.after, start.board.lock.lockStatus);
         }
     }
 }
@@ -161,7 +124,7 @@ void test_a_command_that_the_broker_kept_does_not_take_the_place_of_a_check() {
 
     // Then the check runs and the door stays closed
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
-    TEST_ASSERT_EQUAL(0, messagesTo(start.board.lock, MOVEMENT));
+    TEST_ASSERT_EQUAL(0, start.board.lock.countMessages(FakeSmartLock::COMMAND));
 }
 
 void test_a_check_waits_until_the_bridge_is_connected() {
@@ -389,9 +352,9 @@ void assertRetriesOnlyAskForTheStatus(const char *command) {
 
             // And nothing but status requests has reached the lock, also after that answer
             for (const std::string &message : start.board.lock.receivedMessages)
-                TEST_ASSERT_TRUE(static_cast<uint8_t>(message[0]) == CONNECTION_REQUEST ||
-                                 static_cast<uint8_t>(message[0]) == STATUS_REQUEST);
-            TEST_ASSERT_GREATER_OR_EQUAL(2, messagesTo(start.board.lock, STATUS_REQUEST));
+                TEST_ASSERT_TRUE(static_cast<uint8_t>(message[0]) == FakeSmartLock::CONNECTION_REQUEST ||
+                                 static_cast<uint8_t>(message[0]) == FakeSmartLock::STATUS_REQUEST);
+            TEST_ASSERT_GREATER_OR_EQUAL(2, start.board.lock.countMessages(FakeSmartLock::STATUS_REQUEST));
             TEST_ASSERT_EQUAL(lockStatus, start.board.lock.lockStatus);
             TEST_ASSERT_TRUE(start.board.published("/lock_state", lockStatusName(lockStatus)));
         }
@@ -403,7 +366,20 @@ void test_the_retries_after_a_failed_unlock_only_ask_for_the_status() { assertRe
 void test_the_retries_after_a_failed_open_only_ask_for_the_status() { assertRetriesOnlyAskForTheStatus("4"); }
 void test_the_retries_after_a_failed_toggle_only_ask_for_the_status() { assertRetriesOnlyAskForTheStatus("5"); }
 
-void test_a_toggle_that_takes_the_place_of_a_retry_moves_nothing_before_a_clear_answer() {
+// A session that the bridge starts by itself behind a failed command: how long it runs on with the lock out of
+// reach, how long it then takes until the session is due, and the line that names it.
+struct OwnSession {
+    uint32_t failingMs;
+    uint32_t waitMs;
+    const char *due;
+};
+
+const OwnSession FIRST_RETRY = {0, 5 * MINUTE_MS, "event=status_retry_due"};
+// Both retries fit into the 20 minutes and fail, so a whole interval is next.
+const OwnSession CHECK_BEHIND_FAILED_RETRIES = {20 * MINUTE_MS, 60 * MINUTE_MS, "event=status_check_due"};
+
+// "toggle" takes the place of such a session, which starts while the bridge does not know the state of the lock.
+void assertAToggleMovesNothingBeforeAClearAnswer(const char *failedCommand, const OwnSession &session) {
     const struct {
         uint8_t lockStatus;
         bool inRange;
@@ -417,32 +393,43 @@ void test_a_toggle_that_takes_the_place_of_a_retry_moves_nothing_before_a_clear_
         {1, true, "status", 1}, // moving
         {FakeSmartLock::STATUS_LOCKED, false, "status", FakeSmartLock::STATUS_LOCKED},
     };
-    for (const char *failedCommand : {"2", "3", "4", "5"}) {
-        for (const auto &expected : cases) {
-            for (int step = 1; step <= SessionStart::STEPS; step++) {
-                // Given a bridge that starts a retry after a failed movement
-                FailedSession start(failedCommand);
-                start.board.lock.lockStatus = expected.lockStatus;
-                start.board.lock.inRange = expected.inRange;
-                start.finish();
-                start.board.clock.advance(5 * MINUTE_MS);
+    for (const auto &expected : cases) {
+        for (int step = 1; step <= SessionStart::STEPS; step++) {
+            // Given a bridge that lost track of the lock state and starts this session
+            FailedSession start(failedCommand);
+            start.minutesBetweenSessions(session.failingMs);
+            start.board.lock.lockStatus = expected.lockStatus;
+            start.board.lock.inRange = expected.inRange;
+            start.finish();
+            start.forgetThePast();
+            start.board.clock.advance(session.waitMs);
 
-                // When "toggle" arrives in one of the steps before WiFi goes off
-                start.run(step, [&] { start.board.mqtt.receive("5"); });
-                start.board.runUntil([&] { return start.board.wifi.enabled; });
+            // When "toggle" arrives in one of the steps before WiFi goes off
+            start.run(step, [&] { start.board.mqtt.receive("5"); });
+            start.board.runUntil([&] { return start.board.wifi.enabled; });
 
-                // Then this session only asks for the state
-                TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
-                TEST_ASSERT_EQUAL(0, messagesTo(start.board.lock, MOVEMENT));
+            // Then it was that session, and it only asks for the state
+            TEST_ASSERT_EQUAL(1, start.log.count(session.due));
+            TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+            TEST_ASSERT_EQUAL(0, start.board.lock.countMessages(FakeSmartLock::COMMAND));
 
-                // And the lock moves only when it gave a clear answer, away from that state
-                start.finish();
-                TEST_ASSERT_EQUAL_STRING(expected.sessions, start.sessions().c_str());
-                TEST_ASSERT_EQUAL(expected.lockStatus == expected.after ? 0 : 1, messagesTo(start.board.lock, MOVEMENT));
-                TEST_ASSERT_EQUAL(expected.after, start.board.lock.lockStatus);
-            }
+            // And the lock moves only when it gave a clear answer, away from that state
+            start.finish();
+            TEST_ASSERT_EQUAL_STRING(expected.sessions, start.sessions().c_str());
+            TEST_ASSERT_EQUAL(expected.lockStatus == expected.after ? 0 : 1,
+                              start.board.lock.countMessages(FakeSmartLock::COMMAND));
+            TEST_ASSERT_EQUAL(expected.after, start.board.lock.lockStatus);
         }
     }
+}
+
+void test_a_toggle_that_takes_the_place_of_a_check_moves_nothing_before_a_clear_answer() {
+    assertAToggleMovesNothingBeforeAClearAnswer("3", CHECK_BEHIND_FAILED_RETRIES);
+}
+
+void test_a_toggle_that_takes_the_place_of_a_retry_moves_nothing_before_a_clear_answer() {
+    for (const char *failedCommand : {"2", "3", "4", "5"})
+        assertAToggleMovesNothingBeforeAClearAnswer(failedCommand, FIRST_RETRY);
 }
 
 void test_the_status_is_asked_for_twice_more_after_any_session_without_a_clear_answer() {
