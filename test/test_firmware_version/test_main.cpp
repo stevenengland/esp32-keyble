@@ -138,6 +138,21 @@ void test_the_powershell_script_gives_the_version_to_the_container() {
     checkScript("pwsh -NoProfile -File ", "/scripts/test.ps1");
 }
 
+void test_the_powershell_script_gives_a_version_with_quotes_in_one_piece() {
+    if (output("command -v pwsh || true").empty())
+        TEST_IGNORE_MESSAGE("pwsh is not installed");
+    // Given arguments as Windows PowerShell 5.1 passes them, which does not escape a quote inside one
+    const std::string windows = "pwsh -NoProfile -Command '$PSNativeCommandArgumentPassing=\"Legacy\"; & " + project +
+                                "/scripts/test.ps1'";
+
+    // When the version that is set has quotes, spaces and a backslash at its end
+    const std::string version = versionForContainer(windows, "FIRMWARE_VERSION='1.2 \"front door\"\\'");
+
+    // Then the container gets it as one argument, and is still asked for the build
+    TEST_ASSERT_EQUAL_STRING("1.2 _front door__", version.c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32dev", output("tail -n 1 " + folder + "/asked").c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_build_shows_the_version_from_git);
@@ -145,5 +160,6 @@ int main() {
     RUN_TEST(test_a_build_can_set_the_version);
     RUN_TEST(test_the_shell_script_gives_the_version_to_the_container);
     RUN_TEST(test_the_powershell_script_gives_the_version_to_the_container);
+    RUN_TEST(test_the_powershell_script_gives_a_version_with_quotes_in_one_piece);
     return UNITY_END();
 }
