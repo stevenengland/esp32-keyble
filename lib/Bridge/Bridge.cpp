@@ -31,6 +31,10 @@ const uint32_t COMMAND_MAX_AGE_MS = 60000;
 // Behind a session without an answer nothing may run: a toggle there would start from the wrong state.
 static_assert(COMMAND_MAX_AGE_MS < LOCK_TIMEOUT * 2000 + 1000, "a waiting command must not outlive a lock timeout");
 
+// After a session without a clear answer the status is asked for again, this many times and this far apart.
+const int STATUS_RETRIES = 2;
+const uint32_t STATUS_RETRY_WAIT_MS = 5 * 60 * 1000UL;
+
 const size_t CARD_KEY_LENGTH = 56;
 
 // The waits below must stay well under the 20 s task watchdog period (WDT_TIMEOUT in src/main.cpp).
@@ -564,18 +568,21 @@ void Bridge::restartWhenBleStackIsUnusable() {
     restartBoard("ble_link_stuck");
 }
 
-// A regular check notices a lock that was turned by hand.
+// A regular check notices a lock that was turned by hand. A retry is a check that comes sooner, because
+// the last session of any kind gave no clear answer.
 bool Bridge::statusCheckIsDue() {
     if (config.statusCheckIntervalMin == 0)
         return false;
-    if (clock.millis() - lastSessionEndedAt < config.statusCheckIntervalMin * 60 * 1000)
+    const uint32_t waitMs = statusRetriesLeft > 0 ? STATUS_RETRY_WAIT_MS : config.statusCheckIntervalMin * 60 * 1000;
+    if (clock.millis() - lastSessionEndedAt < waitMs)
         return false;
     board.feedWatchdog(); // a packet that stalls can hold up each read for 15 s
     return !commandMayWait() && mqtt.connected(); // in this order: a read can end the connection
 }
 
-// Runs the oldest waiting command, or else the regular check. The check is never in the queue: it is the
-// status request of a session for which no command has arrived by the time WiFi goes off.
+// Runs the oldest waiting command, or else the regular check or a retry. These two are never in the queue:
+// they are the status request of a session for which no command has arrived by the time WiFi goes off. So a
+// retry cannot repeat the command that failed.
 void Bridge::startNextSession() {
     // A toggle needs to know the lock state. If it is not known, a status session runs first
     // and the toggle follows right after it. If the lock still does not tell (it is moving or
@@ -587,7 +594,7 @@ void Bridge::startNextSession() {
         return;
     }
     if (pendingCommands.empty())
-        Log::info("Command", "status_check_due");
+        Log::info("Command", statusRetriesLeft > 0 ? "status_retry_due" : "status_check_due");
     else if (dropNextCommandWhenTooOld())
         return;
 
@@ -607,6 +614,8 @@ void Bridge::startNextSession() {
     toggleAskedForStatus = !isCheck && pendingCommands.front().command == COMMAND_TOGGLE && !isKnownLockState(status);
     const char command = isCheck || toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     const char action = command == COMMAND_TOGGLE ? (status == LOCKED ? COMMAND_UNLOCK : COMMAND_LOCK) : command;
+    // For the case that this session gets no clear answer. A failed retry starts no new series.
+    statusRetriesLeft = isCheck && statusRetriesLeft > 0 ? statusRetriesLeft - 1 : STATUS_RETRIES;
     publishProgress(action);
     mqtt.disconnect(); // a session is no failure, so the broker must not publish the last will
     setWifi(false);
@@ -696,6 +705,8 @@ void Bridge::finishCommandWhenAnswered() {
             reconnectExpected = true;
             waitForAnswer = false;
             lastSessionEndedAt = clock.millis();
+            if (isKnownLockState(report.status))
+                statusRetriesLeft = 0;
         }
     }
 }

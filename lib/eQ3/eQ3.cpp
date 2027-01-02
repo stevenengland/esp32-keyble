@@ -70,6 +70,15 @@ void eQ3::applyBleEvents() {
         lastReport.rssiMeasured = true;
         state.connectionState = FOUND;
     }
+    // The request calls and poll(), which alone writes to the lock, come through here first. So a command
+    // that waits in an old session cannot move the lock in a later one, which may only ask for the status.
+    if (sessionOver.exchange(false)) {
+        if (state.connectionState == SCANNING)
+            transport.stopScan();
+        else if (state.connectionState >= CONNECTING)
+            transport.closeAtSessionEnd();
+        resetConnection();
+    }
 }
 
 void eQ3::resetConnection() {
@@ -235,17 +244,13 @@ void eQ3::disconnect() {
 // --[endSession]---------------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::endSession() {
+    sessionOver = true;
     MutexLock lock(mutex, SEMAPHORE_WAIT_TIME_MS);
     if (!lock.isHeld()) {
         logMutexTimeout("end_session");
         return;
     }
     applyBleEvents();
-    if (state.connectionState == SCANNING)
-        transport.stopScan();
-    else if (state.connectionState >= CONNECTING)
-        transport.closeAtSessionEnd();
-    resetConnection();
 }
 
 // -----------------------------------------------------------------------------
@@ -499,7 +504,8 @@ void eQ3::sendPairingRequest(const std::string &cardkey) {
 // --[sendNextFragment]---------------------------------------------------------
 // -----------------------------------------------------------------------------
 void eQ3::sendNextFragment() {
-    if (sendQueue.empty())
+    // The session can end while poll() writes an acknowledgement. What waits here belongs to that session.
+    if (sessionOver || sendQueue.empty())
         return;
     // A fragment the lock has not answered within RESEND_AFTER_SECONDS is written again.
     // Resends are not capped: the bridge gives up on a request after its own timeout, and a

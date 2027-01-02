@@ -3,8 +3,8 @@
 
 #include <cstdint>
 
-// FreeRTOS mutex on the board. Native test builds are single-threaded, so
-// there it always succeeds.
+// FreeRTOS mutex on the board. Native test builds are single-threaded: there, nobody
+// can give it back while take() waits, so a mutex that is held fails at once.
 class Mutex {
 public:
     Mutex();

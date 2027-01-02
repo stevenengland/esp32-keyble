@@ -17,8 +17,13 @@ void Mutex::give() {
 Mutex::Mutex() : handle(nullptr) {}
 
 bool Mutex::take(uint32_t) {
+    if (handle)
+        return false;
+    handle = this;
     return true;
 }
 
-void Mutex::give() {}
+void Mutex::give() {
+    handle = nullptr;
+}
 #endif

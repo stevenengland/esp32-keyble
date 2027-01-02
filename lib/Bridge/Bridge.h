@@ -13,7 +13,7 @@ struct BridgeConfig {
     std::string mqttTopic;
     std::string keyBleKeyCode;
     std::vector<RetainedMessage> announcements; // published after every connect to the broker
-    uint32_t statusCheckIntervalMin;            // from the end of the last session to the next check; 0: no checks
+    uint32_t statusCheckIntervalMin;            // from the last session to the next check; 0: no checks, no retries
 };
 
 // MQTT <-> Smart Lock bridge: takes commands from MQTT, switches WiFi off while
@@ -91,6 +91,8 @@ private:
     bool bleStackUnusable = false;
     uint32_t starttime = 0;
     uint32_t lastSessionEndedAt = 0;
+    // Status requests that still follow the last session, because it gave no clear answer.
+    int statusRetriesLeft = 0;
     uint32_t lastIdleDeliveryAt = 0;
     int status = 0;
     // What the lock reported when the last command finished; publishState publishes it.
