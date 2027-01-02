@@ -8,6 +8,8 @@
 #include <esp_bt.h>
 #include <NimBLEDevice.h>
 #include "secrets.h"
+#include "HomeAssistant.h"
+#include "HomeAssistantSettings.h"
 #include <esp_task_wdt.h>
 #include <esp_system.h>
 #include "Bridge.h"
@@ -82,22 +84,32 @@ public:
   TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
-  bool publishRetained(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str(), true); }
+  bool publishRetained(const std::string &topic, const std::string &message) override
+  {
+    makeRoomFor(MQTT_MAX_HEADER_SIZE + 2 + topic.size() + message.size()); // the topic is behind its length
+    return client.publish(topic.c_str(), message.c_str(), true);
+  }
   bool clearRetained(const std::string &topic) override { return client.publish(topic.c_str(), "", true); }
   bool hasUnreadData() override; // defined behind wifiClient
   void loop() override { client.loop(); }
 
 private:
-  // The client gives up on a connect packet that does not fit its buffer. Every other packet of the bridge
-  // is smaller than this one. Never call this in the message callback: the client reads from the buffer there.
   void makeRoomToConnect(const LastWill &will)
   {
     size_t size = MQTT_MAX_HEADER_SIZE + 10; // protocol name, version, flags, keep-alive
     const std::string *const texts[] = {&MqttTopic, &will.topic, &will.message, &MqttUserName, &MqttUserPass};
     for (const std::string *text : texts)
       size += 2 + text->size(); // each behind its length
-    if (size > client.getBufferSize())
-      client.setBufferSize(size);
+    makeRoomFor(size);
+  }
+
+  // The client gives up on a packet that does not fit its buffer. The packets of publish(), subscribe() and
+  // clearRetained() are smaller than the connect packet. Never call this in the message callback: the client
+  // reads from the buffer there.
+  void makeRoomFor(size_t packetSize)
+  {
+    if (packetSize > client.getBufferSize() && packetSize <= UINT16_MAX)
+      client.setBufferSize(packetSize);
   }
 
   PubSubClient &client;
@@ -287,7 +299,10 @@ void setup()
   // pin to core 1 (where the Arduino main loop resides), priority 1
   xTaskCreatePinnedToCore(&lockWorkerTask, "worker", 10000, keyble, 1, nullptr, 1);
 
-  bridge = new Bridge({MqttTopic, KeyBleKeyCode}, arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
+  bridge = new Bridge({MqttTopic, KeyBleKeyCode,
+                       HomeAssistant::discoveryMessages(
+                           {HA_DISCOVERY == 1, HA_DISCOVERY_PREFIX, HA_DEVICE_NAME, KeyBleMac, MqttTopic})},
+                      arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
   // Watch the boot too: the WiFi and MQTT waits in begin() feed the watchdog.
   esp_task_wdt_init(WDT_TIMEOUT, true); // Initialize ESP32 Task WDT
   esp_task_wdt_add(NULL);               // Subscribe to the Task WDT
