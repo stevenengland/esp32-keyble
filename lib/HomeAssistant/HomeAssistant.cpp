@@ -77,6 +77,9 @@ JsonObject lockEntity(const std::string &deviceId, const std::string &mqttTopic)
         .add("state_locked", "locked")
         .add("state_unlocked", "unlocked")
         .add("state_open", "open")
+        .add("state_locking", "locking")
+        .add("state_unlocking", "unlocking")
+        .add("state_opening", "opening")
         .add("payload_reset", "unknown");
 }
 

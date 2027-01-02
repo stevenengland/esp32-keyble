@@ -90,6 +90,13 @@ void logBrokerFailure(int state, const TlsError &tls) {
         Log::warning("MQTT", "connect_failed", {{"reason", mqttFailureReason(state)}, {"rc", state}});
 }
 
+void logPublish(const std::string &topic, const std::string &message, bool accepted) {
+    if (accepted)
+        Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
+    else
+        Log::warning("MQTT", "publish_failed", {{"topic", topic}, {"value", message}});
+}
+
 // The name of a command, or nullptr for any other character.
 const char *commandName(char command) {
     switch (command) {
@@ -112,6 +119,20 @@ const char *commandName(char command) {
 
 bool movesTheLock(char command) {
     return command == COMMAND_UNLOCK || command == COMMAND_LOCK || command == COMMAND_OPEN || command == COMMAND_TOGGLE;
+}
+
+// The word for a movement while it runs, or nullptr for a command that moves nothing.
+const char *progressWord(char command) {
+    switch (command) {
+    case COMMAND_UNLOCK:
+        return "unlocking";
+    case COMMAND_LOCK:
+        return "locking";
+    case COMMAND_OPEN:
+        return "opening";
+    default:
+        return nullptr;
+    }
 }
 
 bool isKnownLockState(int status) {
@@ -307,12 +328,18 @@ bool Bridge::publishRetained(const std::string &topicSuffix, const std::string &
 }
 
 bool Bridge::reportPublish(const std::string &topic, const std::string &message, bool accepted) {
-    if (accepted)
-        Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
-    else
-        Log::warning("MQTT", "publish_failed", {{"topic", topic}, {"value", message}});
+    logPublish(topic, message, accepted);
     greenLedOn(300);
     return accepted;
+}
+
+void Bridge::publishProgress(char command) {
+    const char *progress = progressWord(command);
+    if (!progress)
+        return;
+    // Without the LED, which takes time: a command that arrives in it would be lost.
+    const std::string topic = config.mqttTopic + MQTT_LOCK_STATE;
+    logPublish(topic, progress, mqtt.publishRetained(topic, progress));
 }
 
 void Bridge::publishState() {
@@ -560,13 +587,15 @@ void Bridge::startNextCommand() {
     publishRetained(MQTT_PUB2, "working");
     pause(200);
 
-    // Nothing may come between the last read and WiFi off. The command stays in the queue until then, so
+    // Nothing may wait between the last read and WiFi off. The command stays in the queue until then, so
     // that a repeated "open" is merged with it and does not open the door again after the session, and
     // a second toggle can still cancel the first.
     readArrivedCommands();
+    const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
+    const char action = command == COMMAND_TOGGLE ? (status == LOCKED ? COMMAND_UNLOCK : COMMAND_LOCK) : command;
+    publishProgress(action);
     mqtt.disconnect(); // a session is no failure, so the broker must not publish the last will
     setWifi(false);
-    const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     if (!toggleAskedForStatus) // otherwise the toggle still has to run
         pendingCommands.pop_front();
 
@@ -577,20 +606,15 @@ void Bridge::startNextCommand() {
     starttime = clock.millis();
 
     Log::info("Command", "session_started", {{"command", commandName(command)}});
-    if (command == COMMAND_OPEN) {
+    if (action == COMMAND_OPEN) {
         keyble.open();
-    } else if (command == COMMAND_LOCK) {
+    } else if (action == COMMAND_LOCK) {
         keyble.lock();
-    } else if (command == COMMAND_UNLOCK) {
+    } else if (action == COMMAND_UNLOCK) {
         keyble.unlock();
-    } else if (command == COMMAND_STATUS) {
+    } else if (action == COMMAND_STATUS) {
         keyble.updateInfo();
-    } else if (command == COMMAND_TOGGLE) {
-        if (status == 3)
-            keyble.unlock();
-        else
-            keyble.lock();
-    } else if (command == COMMAND_PAIR) {
+    } else if (action == COMMAND_PAIR) {
         // Pairing is not implemented yet: only the key card data format is checked.
         Log::warning("Command", "pairing_not_supported");
         if (config.keyBleKeyCode.length() != CARD_KEY_LENGTH)

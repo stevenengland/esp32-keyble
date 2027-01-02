@@ -196,7 +196,7 @@ Endpoints are:
 - /availability online; the bridge is connected to the broker, offline; the connection broke
 - /battery true for good, false for low
 - /command 1 for status, 2 to unlock, 3 to lock, 4 to open and 5 to toggle)
-- /lock_state for Home Assistant: locked, unlocked or open, and unknown whenever there is no clear answer
+- /lock_state for Home Assistant: locked, unlocked or open; locking, unlocking or opening while the bridge runs such a command; and unknown whenever there is no clear answer
 - /rssi signalstrength
 - /state as strings; locked, unlocked, open, moving, timeout
 - /task working; if the lock has already received a command to be executed, waiting; ready to receive a command
@@ -211,11 +211,11 @@ The /task endpoint is usefull, because the ESP toggles between WiFi and BLE conn
 
 ### Home Assistant
 
-After flashing, the lock appears in Home Assistant by itself, as one device. This needs Home Assistant 2024.11 or newer, with its MQTT integration on the same broker as the bridge. Before 2025.11, "Open" stays when no clear answer follows it; newer versions show "Unknown".
+After flashing, the lock appears in Home Assistant by itself, as one device. This needs Home Assistant 2024.11 or newer, with its MQTT integration on the same broker as the bridge. Before 2025.11, "Open", "Locking", "Unlocking" and "Opening" stay when no clear answer follows, until the next clear one; newer versions show "Unknown". While one of the three progress words stays, Home Assistant also greys out Open, and the Lock and Unlock buttons of its lock commands card. The button "Refresh status" still works and brings them back as soon as the lock answers.
 
 | Entity | Meaning |
 |---|---|
-| Lock | Lock, Unlock and Open, and the state of the lock. |
+| Lock | Lock, Unlock and Open, and the state of the lock. While a command runs, its progress, for example "Locking". The progress starts when the bridge turns to the lock, not when the button is pressed: a command that waits or is dropped shows none. |
 | Battery | Good or low. |
 | Bluetooth signal | How well the bridge hears the lock, in dBm. Diagnostic. |
 | Busy | On while the bridge talks to the lock and cannot hear commands. Diagnostic. |
@@ -223,7 +223,7 @@ After flashing, the lock appears in Home Assistant by itself, as one device. Thi
 
 **Open unlatches the door.** Everybody who may use the lock in Home Assistant can lock, unlock and open it.
 
-The device is "unavailable" only when the bridge is gone, not during a session. A bridge that dies in the middle of a session stays available, with "Busy" on.
+The device is "unavailable" only when the bridge is gone, not during a session. A bridge that dies in the middle of a session stays available, with "Busy" on, and the lock keeps showing the progress until the bridge is back.
 
 #### Settings
 
