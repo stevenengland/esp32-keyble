@@ -62,6 +62,16 @@ struct CheckStart : SessionStart {
     }
 };
 
+// Lets both retries fail, so that the regular check is due while the state is still unknown.
+void letBothRetriesFail(CheckStart &start) {
+    start.board.lock.inRange = false;
+    start.board.runUntil([] { return false; }, 20 * MINUTE_MS); // both fit into this
+    start.board.lock.inRange = true;
+    start.forgetThePast();
+    start.board.lock.receivedMessages.clear();
+    start.board.clock.advance(60 * MINUTE_MS);
+}
+
 void test_a_command_that_arrives_before_wifi_goes_off_takes_the_place_of_a_check() {
     const std::pair<const char *, const char *> commands[] = {{"1", "status"}, {"2", "unlock"}, {"3", "lock"},
                                                               {"4", "open"},   {"5", "toggle"}, {"6", "pair"}};
@@ -96,10 +106,21 @@ void test_what_arrives_together_before_wifi_goes_off_leaves_no_check_behind() {
         {{"3", "5"}, "lock toggle", "lock toggle"},
         {{"0", "", "x"}, "status", "status"}, // no command, so the check itself
     };
+    const struct {
+        bool stateKnown;
+        bool retriesFailed;
+        const char *due;
+    } starts[] = {
+        {true, false, "event=status_check_due"},
+        {false, false, "event=status_retry_due"},
+        {false, true, "event=status_check_due"},
+    };
     for (const auto &expected : cases) {
-        for (bool stateKnown : {true, false}) {
-            // Given an idle bridge that starts a check
-            CheckStart start(FakeSmartLock::STATUS_LOCKED, stateKnown);
+        for (const auto &from : starts) {
+            // Given an idle bridge that starts a check, or the retry that is due instead
+            CheckStart start(FakeSmartLock::STATUS_LOCKED, from.stateKnown);
+            if (from.retriesFailed)
+                letBothRetriesFail(start);
 
             // When several messages arrive in the last step before WiFi goes off
             start.run(SessionStart::STEPS, [&] {
@@ -108,8 +129,10 @@ void test_what_arrives_together_before_wifi_goes_off_leaves_no_check_behind() {
             });
             start.finish();
 
-            // Then they run as they would without the check
-            TEST_ASSERT_EQUAL_STRING(stateKnown ? expected.stateKnown : expected.stateUnknown, start.sessions().c_str());
+            // Then it was that session, and they run as they would without it
+            TEST_ASSERT_EQUAL(1, start.log.count(from.due));
+            TEST_ASSERT_EQUAL_STRING(from.stateKnown ? expected.stateKnown : expected.stateUnknown,
+                                     start.sessions().c_str());
         }
     }
 }
