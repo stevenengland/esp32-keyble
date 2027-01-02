@@ -36,10 +36,10 @@ std::string addWorktree() {
     return worktree;
 }
 
-// What a program shows that is built in this folder.
-std::string builtVersion(const std::string &directory) {
-    return output("cd " + directory + "; pio run > ../build.log 2>&1 || { cat ../build.log >&2; exit 1; };"
-                  " .pio/build/native/program");
+// What a program shows that is built in this folder with these environment variables.
+std::string builtVersion(const std::string &directory, const std::string &environment = "") {
+    return output("cd " + directory + "; env " + environment +
+                  " pio run > ../build.log 2>&1 || { cat ../build.log >&2; exit 1; }; .pio/build/native/program");
 }
 } // namespace
 
@@ -76,8 +76,34 @@ void test_a_build_shows_the_version_from_git() {
     TEST_ASSERT_EQUAL_STRING((first + "-dirty").c_str(), builtVersion(project).c_str());
 }
 
+void test_a_build_without_a_version_shows_unknown() {
+    // Given a project without a repository of its own, in a folder that has one
+    commit(folder);
+
+    // When it is built, then it does not show the version of something else
+    TEST_ASSERT_EQUAL_STRING("unknown", builtVersion(project).c_str());
+
+    // And a build where git does not work succeeds too
+    commit(project);
+    output("mkdir " + folder + "/bin; printf '#!/bin/sh\\nexit 127\\n' > " + folder + "/bin/git; chmod +x " + folder + "/bin/git");
+    TEST_ASSERT_EQUAL_STRING("unknown", builtVersion(project, "PATH=\"" + folder + "/bin:$PATH\"").c_str());
+}
+
+void test_a_build_can_set_the_version() {
+    // Given a checkout
+    commit(project);
+
+    // When a build sets the version, then it wins
+    TEST_ASSERT_EQUAL_STRING("v2.0-rc1", builtVersion(project, "FIRMWARE_VERSION=v2.0-rc1").c_str());
+
+    // And characters that mean something to a shell or a compiler do not break the build
+    TEST_ASSERT_EQUAL_STRING("2__x___HOME_id___", builtVersion(project, "FIRMWARE_VERSION='2 \"x\" $HOME`id`\\%'").c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_build_shows_the_version_from_git);
+    RUN_TEST(test_a_build_without_a_version_shows_unknown);
+    RUN_TEST(test_a_build_can_set_the_version);
     return UNITY_END();
 }

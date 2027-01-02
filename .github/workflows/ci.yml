@@ -32,6 +32,10 @@ jobs:
           cp include/secrets.h.template include/secrets.h
           pio run -e esp32dev -e esp32dev_syslog
 
+      # The upload of a finished build compiles nothing. The version must not stop that.
+      - name: Run without compiling
+        run: pio run -e esp32dev -t nobuild
+
       # Unsent log lines survive a restart only in memory that is not cleared at startup.
       - name: Check the memory for the log
         run: |
