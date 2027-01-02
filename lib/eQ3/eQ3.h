@@ -67,6 +67,9 @@ class eQ3 : public BleTransportListener {
     std::atomic<int> lockRssi{0};
     std::atomic<bool> linkUp{false};
     std::atomic<bool> linkLost{false};
+    // Set by endSession(). Whoever holds the mutex next ends the session, also when endSession() itself had
+    // to give up waiting for it.
+    std::atomic<bool> sessionOver{false};
     std::atomic<bool> scanEnded{false};
     std::atomic<int> otherDevicesInScan{0};
 

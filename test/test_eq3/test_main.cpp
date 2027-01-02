@@ -774,6 +774,93 @@ void test_a_lock_that_is_heard_but_does_not_answer_has_a_signal_and_no_battery()
     TEST_ASSERT_TRUE(outcome.rawData.empty());
 }
 
+// The worker holds the state of eQ3 for a whole call of the Bluetooth stack. This lock lets the bridge end
+// the session in the middle of the nth such call, which is too late for endSession() to get the state.
+struct LockWithLongCalls : FakeSmartLock {
+    using FakeSmartLock::FakeSmartLock;
+    std::function<void()> duringCall;
+    int callsUntilThen = 0;
+
+    void call() {
+        if (--callsUntilThen == 0)
+            duringCall();
+    }
+    bool connect(const std::string &target) override {
+        call();
+        return FakeSmartLock::connect(target);
+    }
+    bool openLockChannel() override {
+        call();
+        return FakeSmartLock::openLockChannel();
+    }
+    void write(const std::string &fragment) override {
+        call();
+        FakeSmartLock::write(fragment);
+    }
+};
+
+void test_a_movement_is_forgotten_when_its_session_ends_during_a_long_bluetooth_call() {
+    enum Call { CONNECT = 1, FAILED_CONNECT, OPEN_CHANNEL, NONCE_REQUEST, MOVEMENT_REQUEST };
+    void (eQ3::*const movements[])() = {&eQ3::unlock, &eQ3::lock, &eQ3::open};
+    for (auto movement : movements) {
+        for (Call call : {CONNECT, FAILED_CONNECT, OPEN_CHANNEL, NONCE_REQUEST, MOVEMENT_REQUEST}) {
+            // Given a movement whose session ends while the worker is in this call
+            FakeClock clock;
+            LogCapture log;
+            LockWithLongCalls radio(LOCK_ADDRESS, USER_KEY, &clock);
+            eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+            bool ended = false;
+            radio.callsUntilThen = call < OPEN_CHANNEL ? 1 : call - 1;
+            radio.duringCall = [&] {
+                radio.acceptsConnections = call != FAILED_CONNECT;
+                radio.writesToLose = call == MOVEMENT_REQUEST ? 1 : 0;
+                keyble.endSession();
+                ended = true;
+            };
+            (keyble.*movement)();
+            runUntil(keyble, radio, clock, [&] { return ended; });
+            TEST_ASSERT_EQUAL(1, log.count("event=mutex_timeout skipped=end_session"));
+
+            // When the worker goes on, and the status is requested 10 seconds later
+            radio.acceptsConnections = true;
+            runUntil(keyble, radio, clock, [] { return false; }, 10000);
+            keyble.markAwaitingAnswer();
+            keyble.updateInfo();
+            runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+
+            // Then the lock answers that request and has never got the movement
+            TEST_ASSERT_EQUAL(LOCKED, keyble.report().status);
+            for (const std::string &message : radio.receivedMessages)
+                TEST_ASSERT_NOT_EQUAL(0x87, static_cast<uint8_t>(message[0]));
+        }
+    }
+}
+
+void test_a_movement_is_not_written_behind_an_acknowledgement_that_outlasts_its_session() {
+    // Given a movement that waits to be written behind the acknowledgement of a long message from the lock
+    FakeClock clock;
+    LogCapture log;
+    LockWithLongCalls radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.unlock();
+    runUntil(keyble, radio, clock, [&] { return log.count("event=nonces_exchanged") > 0; });
+    keyble.onNotify(std::string("\x81\x05", 2) + std::string(14, '\0')); // the first of two fragments
+
+    // When the session ends while the worker writes that acknowledgement
+    bool ended = false;
+    radio.callsUntilThen = 1;
+    radio.duringCall = [&] {
+        keyble.endSession();
+        ended = true;
+    };
+    runUntil(keyble, radio, clock, [&] { return ended; });
+
+    // Then the movement never reaches the lock
+    runUntil(keyble, radio, clock, [] { return false; }, 10000);
+    TEST_ASSERT_EQUAL(1, log.count("event=mutex_timeout skipped=end_session"));
+    TEST_ASSERT_EQUAL(LOCKED, radio.lockStatus);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -815,5 +902,7 @@ int main() {
     RUN_TEST(test_an_answer_with_a_wrong_authentication_value_is_logged_as_an_error);
     RUN_TEST(test_a_new_request_forgets_the_battery_and_the_signal_of_the_last_one);
     RUN_TEST(test_a_lock_that_is_heard_but_does_not_answer_has_a_signal_and_no_battery);
+    RUN_TEST(test_a_movement_is_forgotten_when_its_session_ends_during_a_long_bluetooth_call);
+    RUN_TEST(test_a_movement_is_not_written_behind_an_acknowledgement_that_outlasts_its_session);
     return UNITY_END();
 }
