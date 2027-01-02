@@ -44,8 +44,47 @@ std::string deviceDescription(const std::string &deviceId, const Settings &setti
         .add("state_open", "open")
         .add("payload_reset", "unknown");
 
+    // In this class "on" means low, and the bridge publishes "true" for a good battery.
+    JsonObject battery;
+    battery.add("platform", "binary_sensor")
+        .add("unique_id", deviceId + "_battery")
+        .add("name", "Battery")
+        .add("device_class", "battery")
+        .add("state_topic", settings.mqttTopic + "/battery")
+        .add("payload_on", "false")
+        .add("payload_off", "true");
+
+    JsonObject signal;
+    signal.add("platform", "sensor")
+        .add("unique_id", deviceId + "_signal")
+        .add("name", "Bluetooth signal")
+        .add("device_class", "signal_strength")
+        .add("unit_of_measurement", "dBm")
+        .add("entity_category", "diagnostic")
+        .add("state_topic", settings.mqttTopic + "/rssi");
+
+    JsonObject busy;
+    busy.add("platform", "binary_sensor")
+        .add("unique_id", deviceId + "_busy")
+        .add("name", "Busy")
+        .add("entity_category", "diagnostic")
+        .add("state_topic", settings.mqttTopic + "/task")
+        .add("payload_on", "working")
+        .add("payload_off", "waiting");
+
+    JsonObject refresh;
+    refresh.add("platform", "button")
+        .add("unique_id", deviceId + "_refresh")
+        .add("name", "Refresh status")
+        .add("command_topic", settings.mqttTopic + "/command")
+        .add("payload_press", "1");
+
     JsonObject components;
-    components.add("lock", lock);
+    components.add("lock", lock)
+        .add("battery", battery)
+        .add("signal", signal)
+        .add("busy", busy)
+        .add("refresh", refresh);
     return JsonObject()
         .add("device", device)
         .add("origin", origin)

@@ -184,6 +184,72 @@ void test_the_lock_state_is_a_clear_answer_or_unknown() {
     }
 }
 
+void test_the_refresh_button_only_asks_for_the_status() {
+    // Given an idle bridge, and a lock that was turned by hand since
+    BridgeWithHomeAssistant home;
+    home.board.lock.lockStatus = FakeSmartLock::STATUS_UNLOCKED;
+    const int scans = home.board.lock.scans;
+
+    // When the button is pressed
+    home.send("refresh", "payload_press");
+    home.finish();
+
+    // Then one session brings the new state, and nothing that moves the lock was sent
+    TEST_ASSERT_EQUAL(scans + 1, home.board.lock.scans);
+    TEST_ASSERT_EQUAL_STRING(home.option("lock", "state_unlocked").c_str(), home.state("lock").c_str());
+    TEST_ASSERT_EQUAL(0, movementsSentTo(home.board.lock));
+    TEST_ASSERT_FALSE(home.message["components"]["refresh"]["retain"] | false);
+}
+
+void test_the_battery_entity_is_on_when_the_battery_is_low() {
+    for (bool low : {false, true}) {
+        // Given a lock with a good or a low battery
+        BridgeWithHomeAssistant home;
+        home.board.lock.battery = low ? FakeSmartLock::BATTERY_LOW : FakeSmartLock::BATTERY_OK;
+
+        // When the bridge has asked for the status
+        home.send("refresh", "payload_press");
+        home.finish();
+
+        // Then the entity is on for a low battery, as Home Assistant's battery class wants it
+        TEST_ASSERT_EQUAL_STRING("battery", home.option("battery", "device_class").c_str());
+        TEST_ASSERT_EQUAL_STRING(home.option("battery", low ? "payload_on" : "payload_off").c_str(),
+                                 home.state("battery").c_str());
+    }
+}
+
+void test_the_signal_entity_shows_how_well_the_lock_is_heard() {
+    // Given a lock that is heard at -83 dBm
+    BridgeWithHomeAssistant home;
+    home.board.lock.rssi = -83;
+
+    // When the bridge has asked for the status
+    home.send("refresh", "payload_press");
+    home.finish();
+
+    // Then the diagnostic entity has the value and its unit
+    TEST_ASSERT_EQUAL_STRING("-83", home.state("signal").c_str());
+    TEST_ASSERT_EQUAL_STRING("dBm", home.option("signal", "unit_of_measurement").c_str());
+    TEST_ASSERT_EQUAL_STRING("signal_strength", home.option("signal", "device_class").c_str());
+    TEST_ASSERT_EQUAL_STRING("diagnostic", home.option("signal", "entity_category").c_str());
+}
+
+void test_the_busy_entity_is_on_during_a_session() {
+    // Given an idle bridge
+    BridgeWithHomeAssistant home;
+    TEST_ASSERT_EQUAL_STRING(home.option("busy", "payload_off").c_str(), home.state("busy").c_str());
+
+    // When a session runs
+    home.send("refresh", "payload_press");
+    home.board.runUntil([&] { return !home.board.wifi.enabled; });
+
+    // Then the diagnostic entity is on until the result is there
+    TEST_ASSERT_EQUAL_STRING(home.option("busy", "payload_on").c_str(), home.state("busy").c_str());
+    TEST_ASSERT_EQUAL_STRING("diagnostic", home.option("busy", "entity_category").c_str());
+    home.finish();
+    TEST_ASSERT_EQUAL_STRING(home.option("busy", "payload_off").c_str(), home.state("busy").c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect);
@@ -191,5 +257,9 @@ int main() {
     RUN_TEST(test_every_entity_is_available_until_the_connection_breaks);
     RUN_TEST(test_the_log_shows_the_size_of_the_message_but_not_its_text);
     RUN_TEST(test_the_lock_state_is_a_clear_answer_or_unknown);
+    RUN_TEST(test_the_refresh_button_only_asks_for_the_status);
+    RUN_TEST(test_the_battery_entity_is_on_when_the_battery_is_low);
+    RUN_TEST(test_the_signal_entity_shows_how_well_the_lock_is_heard);
+    RUN_TEST(test_the_busy_entity_is_on_during_a_session);
     return UNITY_END();
 }
