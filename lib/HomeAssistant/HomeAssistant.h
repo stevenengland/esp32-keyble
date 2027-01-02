@@ -14,6 +14,7 @@ struct Settings {
     std::string deviceName;
     std::string lockAddress;     // like "00:1a:22:aa:bb:cc"
     std::string mqttTopic;       // the one the bridge's own topics are below
+    std::string firmwareVersion;
 };
 
 // The message to publish after every connect. None when the lock's address is not valid: the device

@@ -310,6 +310,18 @@ void test_each_entity_has_its_platform_and_name() {
     }
 }
 
+void test_the_device_shows_the_firmware_of_the_bridge() {
+    // Given a bridge with a certain firmware
+    HomeAssistant::Settings settings = defaultSettings();
+    settings.firmwareVersion = "a296877-dirty";
+
+    // When it has booted
+    BridgeWithHomeAssistant home(settings);
+
+    // Then Home Assistant gets that version for the device
+    TEST_ASSERT_EQUAL_STRING("a296877-dirty", home.message["device"]["sw_version"]);
+}
+
 void test_an_address_that_is_not_valid_gives_a_warning_and_no_message() {
     for (const char *address : {"", "001a22aabbcc", "00:1a:22:aa:bb:c", "00:1a:22:aa:bb:cc:", "00-1a-22-aa-bb-cc",
                                 "00:1a:22:aa:bb:cg", "0:01a:22:aa:bb:cc"}) {
@@ -413,6 +425,7 @@ int main() {
     RUN_TEST(test_the_busy_entity_is_on_during_a_session);
     RUN_TEST(test_the_identifiers_come_from_the_address_of_the_lock);
     RUN_TEST(test_each_entity_has_its_platform_and_name);
+    RUN_TEST(test_the_device_shows_the_firmware_of_the_bridge);
     RUN_TEST(test_an_address_that_is_not_valid_gives_a_warning_and_no_message);
     RUN_TEST(test_without_discovery_the_broker_forgets_the_device);
     RUN_TEST(test_names_and_topics_arrive_as_they_are_set);
