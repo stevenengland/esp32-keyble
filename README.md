@@ -192,17 +192,86 @@ Endpoints are:
 - /availability online; the bridge is connected to the broker, offline; the connection broke
 - /battery true for good, false for low
 - /command 1 for status, 2 to unlock, 3 to lock, 4 to open and 5 to toggle)
+- /lock_state for Home Assistant: locked, unlocked or open, and unknown whenever there is no clear answer
 - /rssi signalstrength
 - /state as strings; locked, unlocked, open, moving, timeout
 - /task working; if the lock has already received a command to be executed, waiting; ready to receive a command
 
-The broker keeps the last value of `/availability`, `/state`, `/task`, `/battery` and `/rssi` (retained messages), so a client that subscribes later gets them at once. `/battery` comes only from a session in which the lock answered, and `/rssi` only from one in which the lock was heard.
+The broker keeps the last value of `/availability`, `/state`, `/lock_state`, `/task`, `/battery` and `/rssi` (retained messages), so a client that subscribes later gets them at once. `/battery` comes only from a session in which the lock answered, and `/rssi` only from one in which the lock was heard.
 
 A lock session takes the bridge off WiFi for a moment. `/availability` stays `online` meanwhile, and `/task` says `working`. This has two limits. The broker notices a dead connection only after about 20 seconds (1.5 times the keep-alive of 15 seconds). And a bridge that dies in the middle of a session, or cannot get back to WiFi or the broker after it, stays `online` until it is back. In that case `/task` stays `working`, because the result was never published.
 
 Send commands without the retain flag. The bridge ignores a command that the broker kept and sends after a (re)connect, and clears it there. A command that moves the lock is also dropped when it has waited for more than 60 seconds, for example because the lock did not answer the command before it. Two toggles that wait together cancel each other out, and only the status is requested.
 
 The /task endpoint is usefull, because the ESP toggles between WiFi and BLE connections. If the bridge is connected to WiFi and recieves a command via MQTT, it disables WiFi, connects to the lock via BLE, reconnects after the BLE task has finished and publishes the new state to the mqtt broker.
+
+### Home Assistant
+
+After flashing, the lock appears in Home Assistant by itself, as one device. This needs Home Assistant 2024.11 or newer, with its MQTT integration on the same broker as the bridge. Before 2025.11, "Open" stays when no clear answer follows it; newer versions show "Unknown".
+
+| Entity | Meaning |
+|---|---|
+| Lock | Lock, Unlock and Open, and the state of the lock. |
+| Battery | Good or low. |
+| Bluetooth signal | How well the bridge hears the lock, in dBm. Diagnostic. |
+| Busy | On while the bridge talks to the lock and cannot hear commands. Diagnostic. |
+| Refresh status | A button that asks the lock for its state. It moves nothing. |
+
+**Open unlatches the door.** Everybody who may use the lock in Home Assistant can lock, unlock and open it.
+
+The device is "unavailable" only when the bridge is gone, not during a session. A bridge that dies in the middle of a session stays available, with "Busy" on.
+
+#### Settings
+
+Set them in `include/secrets.h` and build the firmware again. Every setting takes effect at build time.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HA_DISCOVERY` | `1` | `0` switches discovery off and removes the device. |
+| `HA_DISCOVERY_PREFIX` | `"homeassistant"` | The discovery prefix, as set in Home Assistant. |
+| `HA_DEVICE_NAME` | `"eQ-3 Smart Lock"` | Name of the device. |
+
+Another name renames the device. Its identity comes from the lock's Bluetooth address, so it stays the same device with another name, topic or board. A value that cannot work stops the build, for example an empty name or a prefix with a slash at its end. Without a valid lock address no device appears, and the log says `event=discovery_skipped`.
+
+#### Automations
+
+The entity IDs follow the device name. With the default name, these two ask for the state every evening, and tell you when the bridge is gone or stays busy:
+
+```yaml
+automation:
+  - alias: "Ask the lock for its state every evening"
+    triggers:
+      - trigger: time
+        at: "22:00:00"
+    actions:
+      - action: button.press
+        target:
+          entity_id: button.eq_3_smart_lock_refresh_status
+  - alias: "The lock's bridge needs a look"
+    triggers:
+      - trigger: state
+        entity_id: lock.eq_3_smart_lock
+        to: "unavailable"
+        for: "00:05:00"
+      - trigger: state
+        entity_id: binary_sensor.eq_3_smart_lock_busy
+        to: "on"
+        for: "00:10:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          message: "The bridge of the lock is gone, or has been busy for too long."
+```
+
+#### Removing the device
+
+Build with `HA_DISCOVERY 0` and flash. After a change of the prefix or of the lock address, or when the bridge is no longer used, the old message stays on the broker. Clear it there:
+
+```bash
+mosquitto_pub -h <broker> -r -n -t "homeassistant/device/keyble_<address>/config"
+```
+
+`<address>` is the lock's Bluetooth address: 12 digits in lower case, without colons. With another prefix, the topic starts with that one.
 
 TODO
 - register user feature
