@@ -236,6 +236,8 @@ After the lock was turned by hand, the state can be out of date for up to one in
 
 After flashing, the lock appears in Home Assistant by itself, as one device. This needs Home Assistant 2024.11 or newer, with its MQTT integration on the same broker as the bridge. Before 2025.11, "Open", "Locking", "Unlocking" and "Opening" stay when no clear answer follows, until the next clear one; newer versions show "Unknown". While one of the three progress words stays, Home Assistant also greys out Open, and the Lock and Unlock buttons of its lock commands card. The button "Refresh status" still works and brings them back as soon as the lock answers.
 
+If the broker has an access list, the bridge's user needs the right to write the discovery topic `homeassistant/device/keyble_<address>/config` (another prefix, if you set `HA_DISCOVERY_PREFIX`, replaces `homeassistant`), `<topic>/availability` and `<topic>/lock_state`. It also needs what the bridge needs without Home Assistant: to read and write `<topic>/command`, and to write `<topic>/state`, `<topic>/task`, `<topic>/battery` and `<topic>/rssi`. `<topic>` is `MqttTopic`, and `<address>` is the lock's Bluetooth address as 12 digits in lower case, without colons. A broker like Mosquitto drops what the user may not write without an error, and the bridge still logs it as published.
+
 | Entity | Meaning |
 |---|---|
 | Lock | Lock, Unlock and Open, and the state of the lock. While a command runs, its progress, for example "Locking". The progress starts when the bridge turns to the lock, not when the button is pressed: a command that waits or is dropped shows none. |
