@@ -236,7 +236,7 @@ Another name renames the device. Its identity comes from the lock's Bluetooth ad
 
 #### Automations
 
-The entity IDs follow the device name. With the default name, these two ask for the state every evening, and tell you when the bridge is gone or stays busy:
+The entity IDs come from the name the device had when Home Assistant first saw it. A later change of `HA_DEVICE_NAME` leaves them as they are. With the default name, these two ask for the state every evening, and tell you when the bridge is gone or stays busy:
 
 ```yaml
 automation:
