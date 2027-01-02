@@ -36,8 +36,9 @@ struct BridgeOnFakeBoard {
     std::function<void()> alsoWhileWaiting; // what a test adds to the other tasks
     uint32_t startedAt = 0;                 // for the check that the bridge does not wait forever
 
-    explicit BridgeOnFakeBoard(const std::string &keyCard = "")
-        : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
+    explicit BridgeOnFakeBoard(const std::string &keyCard = "",
+                               const std::vector<RetainedMessage> &announcements = {})
+        : bridge({TOPIC, keyCard, announcements}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
         mqtt.onMessage = [this](const std::string &payload, bool kept) { bridge.onMqttMessage(payload, kept); };
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {

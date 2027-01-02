@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <vector>
 #include "BridgePorts.h"
 #include "Clock.h"
 #include "eQ3.h"
@@ -11,6 +12,7 @@
 struct BridgeConfig {
     std::string mqttTopic;
     std::string keyBleKeyCode;
+    std::vector<RetainedMessage> announcements; // published after every connect to the broker
 };
 
 // MQTT <-> Smart Lock bridge: takes commands from MQTT, switches WiFi off while
@@ -34,6 +36,7 @@ private:
     void setupWifi();
     bool waitWhileWifiIsUp(uint32_t ms);
     bool setupMqtt();
+    void publishAnnouncements();
     void setWifi(bool active);
     int wifiSignalQuality();
     bool publish(const std::string &topicSuffix, const std::string &message); // false when refused

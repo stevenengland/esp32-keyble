@@ -1,0 +1,164 @@
+#include <ArduinoJson.h>
+#include <string>
+#include <unity.h>
+#include <vector>
+#include "BridgeOnFakeBoard.h"
+#include "HomeAssistant.h"
+#include "Log.h"
+#include "LogCapture.h"
+
+namespace {
+const std::string DISCOVERY_TOPIC = "homeassistant/device/keyble_001a22aabbcc/config";
+const uint8_t LOCK_COMMAND_MESSAGE = 0x87; // the type of a message that moves the lock
+
+HomeAssistant::Settings defaultSettings() {
+    return {true, "homeassistant", "eQ-3 Smart Lock", LOCK_ADDRESS, TOPIC};
+}
+
+// An independent parser reads what the bridge wrote.
+DynamicJsonDocument parsed(const std::string &message) {
+    DynamicJsonDocument document(16384);
+    const DeserializationError error = deserializeJson(document, message);
+    TEST_ASSERT_FALSE_MESSAGE(error, error.c_str());
+    return document;
+}
+
+// A booted bridge, and Home Assistant as far as it only follows the message that the broker keeps.
+struct BridgeWithHomeAssistant {
+    BridgeOnFakeBoard board;
+    DynamicJsonDocument message{0};
+
+    explicit BridgeWithHomeAssistant(const HomeAssistant::Settings &settings = defaultSettings())
+        : board("", HomeAssistant::discoveryMessages(settings)) {
+        board.bridge.begin();
+        finish();
+        message = parsed(board.mqtt.kept(DISCOVERY_TOPIC));
+    }
+
+    // Lets everything run that the bridge still has to do.
+    void finish() {
+        board.runUntil([] { return false; }, 120000);
+    }
+
+    // A word or topic of an entity, or what the message says for all entities.
+    std::string option(const char *entity, const char *name) {
+        JsonVariant value = message["components"][entity][name];
+        if (value.isNull())
+            value = message[name];
+        TEST_ASSERT_TRUE_MESSAGE(value.is<const char *>(), name);
+        return value.as<std::string>();
+    }
+
+    // Home Assistant sends one of the entity's commands.
+    void send(const char *entity, const char *payloadName) {
+        TEST_ASSERT_EQUAL_STRING(board.mqtt.subscriptions.back().c_str(), option(entity, "command_topic").c_str());
+        board.mqtt.receive(option(entity, payloadName));
+    }
+
+    // What the broker keeps on the entity's state topic.
+    std::string state(const char *entity) { return board.mqtt.kept(option(entity, "state_topic")); }
+};
+
+int movementsSentTo(const FakeSmartLock &lock) {
+    int movements = 0;
+    for (const std::string &message : lock.receivedMessages)
+        if (static_cast<uint8_t>(message[0]) == LOCK_COMMAND_MESSAGE)
+            movements++;
+    return movements;
+}
+} // namespace
+
+void setUp() {
+    Log::setSink([](Log::Level, const std::string &) {});
+    nextRandom = 0;
+}
+
+void tearDown() {
+    Log::setSink(nullptr);
+}
+
+void test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect() {
+    // Given a bridge that has booted
+    BridgeWithHomeAssistant home;
+    TEST_ASSERT_EQUAL_STRING("eQ-3 Smart Lock", home.message["device"]["name"]);
+    TEST_ASSERT_EQUAL_STRING("eQ-3 Smart Lock", home.message["device"]["model"]);
+    TEST_ASSERT_EQUAL_STRING("esp32-keyble", home.message["origin"]["name"]);
+    TEST_ASSERT_EQUAL_STRING("lock", home.message["components"]["lock"]["platform"]);
+
+    // When the broker restarts and has lost what it kept
+    home.board.mqtt.dropSession();
+    home.board.mqtt.keep(DISCOVERY_TOPIC, "");
+    home.board.bridge.loop();
+
+    // Then it keeps the same message again
+    TEST_ASSERT_TRUE(home.message == parsed(home.board.mqtt.kept(DISCOVERY_TOPIC)));
+}
+
+void test_lock_unlock_and_open_from_home_assistant_do_what_they_say() {
+    const struct {
+        const char *payloadName;
+        uint8_t before;
+        uint8_t after;
+    } cases[] = {
+        {"payload_lock", FakeSmartLock::STATUS_UNLOCKED, FakeSmartLock::STATUS_LOCKED},
+        {"payload_unlock", FakeSmartLock::STATUS_LOCKED, FakeSmartLock::STATUS_UNLOCKED},
+        {"payload_open", FakeSmartLock::STATUS_LOCKED, FakeSmartLock::STATUS_OPEN},
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge that Home Assistant knows
+        BridgeWithHomeAssistant home;
+        home.board.lock.lockStatus = expected.before;
+
+        // When Home Assistant sends the command
+        home.send("lock", expected.payloadName);
+        home.finish();
+
+        // Then the lock does it once, and the broker was not asked to keep the command
+        TEST_ASSERT_EQUAL_MESSAGE(expected.after, home.board.lock.lockStatus, expected.payloadName);
+        TEST_ASSERT_EQUAL(1, movementsSentTo(home.board.lock));
+        TEST_ASSERT_FALSE(home.message["components"]["lock"]["retain"] | false);
+    }
+}
+
+void test_every_entity_is_available_until_the_connection_breaks() {
+    // Given a bridge that Home Assistant knows
+    BridgeWithHomeAssistant home;
+    for (JsonPair entity : home.message["components"].as<JsonObject>()) {
+        const char *name = entity.key().c_str();
+        const std::string topic = home.option(name, "availability_topic");
+        TEST_ASSERT_EQUAL_STRING(home.option(name, "payload_available").c_str(), home.board.mqtt.kept(topic).c_str());
+
+        // When the connection breaks
+        home.board.mqtt.dropSession();
+
+        // Then the entity is not available until the bridge is back
+        TEST_ASSERT_EQUAL_STRING(home.option(name, "payload_not_available").c_str(), home.board.mqtt.kept(topic).c_str());
+        home.board.bridge.loop();
+    }
+}
+
+void test_the_log_shows_the_size_of_the_message_but_not_its_text() {
+    for (bool refused : {false, true}) {
+        // Given a bridge with a message for the broker
+        BridgeOnFakeBoard board("", {{"some/topic", "a long text"}});
+        board.mqtt.refusesPublish = refused;
+        LogCapture log;
+
+        // When it connects, and the connection takes the message or refuses it
+        board.bridge.begin();
+
+        // Then one line names the topic and the size, and none shows the text
+        TEST_ASSERT_TRUE(log.contains(refused ? "level=warning area=MQTT event=publish_failed topic=some/topic size=11"
+                                              : "level=debug area=MQTT event=published topic=some/topic size=11"));
+        TEST_ASSERT_FALSE(log.contains("a long text"));
+    }
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect);
+    RUN_TEST(test_lock_unlock_and_open_from_home_assistant_do_what_they_say);
+    RUN_TEST(test_every_entity_is_available_until_the_connection_breaks);
+    RUN_TEST(test_the_log_shows_the_size_of_the_message_but_not_its_text);
+    return UNITY_END();
+}

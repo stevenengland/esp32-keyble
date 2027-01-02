@@ -31,6 +31,12 @@ struct LastWill {
     std::string message;
 };
 
+// A message that the broker keeps for everybody who subscribes later. An empty one clears the topic.
+struct RetainedMessage {
+    std::string topic;
+    std::string message;
+};
+
 class MqttConnection {
 public:
     virtual ~MqttConnection() = default;
@@ -44,7 +50,9 @@ public:
     // False when the connection did not take the request.
     virtual bool subscribe(const std::string &topic) = 0;
     virtual bool publish(const std::string &topic, const std::string &message) = 0;
-    virtual bool publishRetained(const std::string &topic, const std::string &message) = 0; // the broker keeps it
+    // The broker keeps it. May enlarge the connection's buffer, so never call it while a message is
+    // delivered from there (Bridge::onMqttMessage).
+    virtual bool publishRetained(const std::string &topic, const std::string &message) = 0;
     virtual bool clearRetained(const std::string &topic) = 0; // the broker forgets the message it keeps
     virtual bool hasUnreadData() = 0; // true while loop() still has something to read
     virtual void loop() = 0;          // reads at most one packet
