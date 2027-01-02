@@ -41,6 +41,34 @@ std::string builtVersion(const std::string &directory, const std::string &enviro
     return output("cd " + directory + "; env " + environment +
                   " pio run > ../build.log 2>&1 || { cat ../build.log >&2; exit 1; }; .pio/build/native/program");
 }
+
+// The version that a script gives to the container. Another program takes the place of Docker and only
+// writes down what it is asked to run.
+std::string versionForContainer(const std::string &script, const std::string &environment = "") {
+    output("mkdir -p " + folder + "/bin; cd " + folder + "/bin;"
+           "printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"$@\" >> " + folder + "/asked\\n' > docker; chmod +x docker; rm -f ../asked");
+    output("cd /; env PATH=\"" + folder + "/bin:$PATH\" " + environment + " " + script + " run -e esp32dev");
+    return output("sed -n 's/^FIRMWARE_VERSION=//p' " + folder + "/asked");
+}
+
+void checkScript(const std::string &shell, const std::string &name) {
+    // Given a checkout, and a worktree at another commit
+    const std::string first = commit(project);
+    const std::string worktree = addWorktree();
+    const std::string second = commit(worktree);
+
+    // When the script starts a build there, then the container gets the version that git has on the host
+    TEST_ASSERT_EQUAL_STRING(first.c_str(), versionForContainer(shell + project + name).c_str());
+    TEST_ASSERT_EQUAL_STRING(second.c_str(), versionForContainer(shell + worktree + name).c_str());
+
+    // And a version that is set wins
+    TEST_ASSERT_EQUAL_STRING("2.0-rc1", versionForContainer(shell + project + name, "FIRMWARE_VERSION=2.0-rc1").c_str());
+
+    // And without a repository the build still starts, and gets none
+    output("rm -rf " + project + "/.git");
+    TEST_ASSERT_EQUAL_STRING("", versionForContainer(shell + project + name).c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32dev", output("tail -n 1 " + folder + "/asked").c_str());
+}
 } // namespace
 
 // A small project that uses the script as platformio.ini does, and the macro as src/main.cpp does.
@@ -100,10 +128,22 @@ void test_a_build_can_set_the_version() {
     TEST_ASSERT_EQUAL_STRING("2__x___HOME_id___", builtVersion(project, "FIRMWARE_VERSION='2 \"x\" $HOME`id`\\%'").c_str());
 }
 
+void test_the_shell_script_gives_the_version_to_the_container() {
+    checkScript("sh ", "/scripts/test.sh");
+}
+
+void test_the_powershell_script_gives_the_version_to_the_container() {
+    if (output("command -v pwsh || true").empty())
+        TEST_IGNORE_MESSAGE("pwsh is not installed");
+    checkScript("pwsh -NoProfile -File ", "/scripts/test.ps1");
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_a_build_shows_the_version_from_git);
     RUN_TEST(test_a_build_without_a_version_shows_unknown);
     RUN_TEST(test_a_build_can_set_the_version);
+    RUN_TEST(test_the_shell_script_gives_the_version_to_the_container);
+    RUN_TEST(test_the_powershell_script_gives_the_version_to_the_container);
     return UNITY_END();
 }

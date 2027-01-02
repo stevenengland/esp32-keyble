@@ -43,3 +43,10 @@ jobs:
           $objdump -t .pio/build/esp32dev_syslog/firmware.elf | grep -E '\.noinit\s.*\bsyslogMemory$'
           $objdump -t .pio/build/esp32dev/firmware.elf > symbols.txt
           ! grep syslogMemory symbols.txt
+
+      # The build succeeds without a version, so a missing one shows only here.
+      - name: Check the version in the firmware
+        run: |
+          version=$(git --git-dir=.git describe --tags --always --dirty)
+          grep -qF "$version" .pio/build/esp32dev/firmware.bin
+          grep -qF "$version" .pio/build/esp32dev_syslog/firmware.bin

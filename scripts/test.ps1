@@ -9,9 +9,16 @@ $pioArgs = if ($args.Count -eq 0) { @('test', '-e', 'native') } else { $args }
 # folder; one build folder per checkout so parallel worktrees don't collide.
 $sha = [System.Security.Cryptography.SHA1]::Create()
 $hash = ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($root)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') }) -join ''
+# Git is asked here: in a worktree .git points to a folder that the container does not see.
+$version = $env:FIRMWARE_VERSION
+if (-not $version) {
+    # Windows PowerShell ends the script when git writes an error, in spite of the redirect.
+    try { $version = git -C $root --git-dir=.git describe --tags --always --dirty 2>$null } catch { $version = '' }
+}
 docker run --rm `
   -v "${root}:/workspace" `
   -v esp32-keyble-pio:/root/.platformio `
   -e "PLATFORMIO_WORKSPACE_DIR=/root/.platformio/ws-$hash" `
+  -e "FIRMWARE_VERSION=$version" `
   esp32-keyble-test pio @pioArgs
 exit $LASTEXITCODE
