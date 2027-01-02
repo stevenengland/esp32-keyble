@@ -13,7 +13,6 @@
 
 namespace {
 const std::string DISCOVERY_TOPIC = "homeassistant/device/keyble_001a22aabbcc/config";
-const uint8_t LOCK_COMMAND_MESSAGE = 0x87; // the type of a message that moves the lock
 
 HomeAssistant::Settings defaultSettings() {
     return {true, "homeassistant", "eQ-3 Smart Lock", LOCK_ADDRESS, TOPIC};
@@ -62,14 +61,6 @@ struct BridgeWithHomeAssistant {
     // What the broker keeps on the entity's state topic.
     std::string state(const char *entity) { return board.mqtt.kept(option(entity, "state_topic")); }
 };
-
-int movementsSentTo(const FakeSmartLock &lock) {
-    int movements = 0;
-    for (const std::string &message : lock.receivedMessages)
-        if (static_cast<uint8_t>(message[0]) == LOCK_COMMAND_MESSAGE)
-            movements++;
-    return movements;
-}
 } // namespace
 
 void setUp() {
@@ -119,7 +110,7 @@ void test_lock_unlock_and_open_from_home_assistant_do_what_they_say() {
 
         // Then the lock does it once, and the broker was not asked to keep the command
         TEST_ASSERT_EQUAL_MESSAGE(expected.after, home.board.lock.lockStatus, expected.payloadName);
-        TEST_ASSERT_EQUAL(1, movementsSentTo(home.board.lock));
+        TEST_ASSERT_EQUAL(1, home.board.lock.countMessages(FakeSmartLock::COMMAND));
         TEST_ASSERT_FALSE(home.message["components"]["lock"]["retain"] | false);
     }
 }
@@ -237,7 +228,7 @@ void test_the_refresh_button_only_asks_for_the_status() {
     // Then one session brings the new state, and nothing that moves the lock was sent
     TEST_ASSERT_EQUAL(scans + 1, home.board.lock.scans);
     TEST_ASSERT_EQUAL_STRING(home.option("lock", "state_unlocked").c_str(), home.state("lock").c_str());
-    TEST_ASSERT_EQUAL(0, movementsSentTo(home.board.lock));
+    TEST_ASSERT_EQUAL(0, home.board.lock.countMessages(FakeSmartLock::COMMAND));
     TEST_ASSERT_FALSE(home.message["components"]["refresh"]["retain"] | false);
 }
 

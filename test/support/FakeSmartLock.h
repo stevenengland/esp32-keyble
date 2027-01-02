@@ -39,6 +39,11 @@ public:
     FakeSmartLock(std::string address, const std::string &userKeyHex, Clock *clock = nullptr)
         : address(address), userKey(hexstring_to_string(userKeyHex)), clock(clock) {}
 
+    // The types of the messages that the client sends and that a test counts.
+    static constexpr uint8_t CONNECTION_REQUEST = 0x02;
+    static constexpr uint8_t STATUS_REQUEST = 0x82;
+    static constexpr uint8_t COMMAND = 0x87; // moves the lock
+
     // --- scenario knobs
     bool inRange = true;
     int rssi = -70;
@@ -70,6 +75,15 @@ public:
     int channelAttempts = 0;
     bool isConnected() const { return connected; }
     bool isScanning() const { return scanning; }
+
+    // How many of the received messages have this type.
+    int countMessages(uint8_t type) const {
+        int messages = 0;
+        for (const std::string &message : receivedMessages)
+            if (static_cast<uint8_t>(message[0]) == type)
+                messages++;
+        return messages;
+    }
 
     // The lock tells the client on its own that its state changed (e.g. someone turned the key).
     void announceStatusChange() { replyPlain(STATUS_CHANGED, ""); }
@@ -136,14 +150,11 @@ public:
 private:
     static constexpr int HCI_LOCAL_HOST_TERMINATED_REASON = 0x216; // as NimBLE numbers it
     static constexpr uint8_t FRAGMENT_ACK = 0x00;
-    static constexpr uint8_t CONNECTION_REQUEST = 0x02;
     static constexpr uint8_t CONNECTION_INFO = 0x03;
     static constexpr uint8_t PAIRING_REQUEST = 0x04;
     static constexpr uint8_t STATUS_CHANGED = 0x05;
     static constexpr uint8_t ANSWER_WITH_SECURITY = 0x81;
-    static constexpr uint8_t STATUS_REQUEST = 0x82;
     static constexpr uint8_t STATUS_INFO = 0x83;
-    static constexpr uint8_t COMMAND = 0x87;
 
     void dropLink(bool atSessionEnd) {
         if (!connected)

@@ -14,12 +14,9 @@ Some changes/additions made:
 - RSSI value for BLE connection
 - battery state
 - toggle function for lock
-- AP-Mode and config Portal via AutoConnect
 - MQTT endpoints for state, task and battery 
-- OTA update to upload bin files
-- removed hardcoded credentials
+- no credentials in the sources: they go in `include/secrets.h`, which git ignores
 - serial outputs in english
-- boot button on the ESP32 board toggles the lock
 - changed partion table
 
 ## Development
@@ -45,9 +42,11 @@ documentation.
 Both scripts ask git on your computer for the [firmware version](#firmware-version),
 because in a git worktree the container cannot see the repository.
 
-To check the lock connection on the bench without MQTT, open the serial monitor
-(115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
-command 1 and logs every step. Other commands are not accepted over serial.
+To check the lock connection on the bench without sending anything over MQTT,
+open the serial monitor (115200 baud) and send `1`: the bridge runs a status
+request exactly like MQTT command 1 and logs every step. Other commands are not
+accepted over serial. The bridge reads the monitor only after it has joined WiFi
+and connected to the broker.
 
 ### Log lines
 
@@ -167,29 +166,37 @@ First look at the log over USB.
 
 ## Setup
 
-Step by step setup:
+Every setting is compiled into the firmware, so build and upload it again after a change.
 
-- Erase the flash first because of SPIFFS usage and maybe stored old WiFi credentials.
-- Upload the project (I use Platformio).
-- Connect to the ESP32's WiFi network.
-- By default the SSID is "KeyBLEBridge" with default password "eqivalock".
-- After you have connected to the network, go to 192.168.4.1 with you browser.
-- At rootlevel you will just see a simple webpage.
-- Click on the gear to connect to your WiFi Network.
-- Now you will see the AutoConnect portal page.
-- Go to "Configure new AP" to enter your credentials.
-- AutoConnect scans for networks in reach, just choose the one you want to connect to.
-- I recommend you to disable DHCP and give the bridge a static IP.
-- The ESP32 reboots, so you have to access it with the new given IP.
-- Follow the link and enter MQTT and KeyBLE credentials.
-- After saving the credentials click on "Reset" to reboot.
-- You well be redirected to the main page of AutoConnect.
-- Click on "Home" to see the entered credentials.
-- Now everthing is set up and the ESP publishes its states to the given MQTT Broker.
-- It publishes the state at startup, after each command and after each [regular check or retry](#regular-status-check).
-- I use Node Red to get the locks state every 25 seconds to check for changes.
+1. Get the lock's Bluetooth address, a user id and a user key, as [COLLECT_SECRETS.md](COLLECT_SECRETS.md) describes.
+2. Copy `include/secrets.h.template` to `include/secrets.h`. Git ignores the new file.
+3. Fill it in:
 
-The bridge publishes to the given topic you entered at setup.
+   | Setting | What goes in |
+   |---|---|
+   | `ssid`, `password` | Your WiFi network. |
+   | `MqttServerName` | IPv4 address of the MQTT broker, written with commas: `MqttServerName(192, 0, 2, 10)`. A host name does not work. |
+   | `MqttPort` | The broker's port for TLS, usually `8883`. |
+   | `MqttUserName`, `MqttUserPass` | The bridge's user and password on the broker. |
+   | `MqttTopic` | The first part of every topic of the bridge except the [Home Assistant](#home-assistant) discovery topic, without a slash at the end, for example `"keyble"`. It is also the MQTT client id, so two bridges on one broker need different ones. |
+   | `KeyBleMac` | The lock's address in lower case with colons, like `"00:1a:22:aa:bb:cc"`. In upper case the bridge does not find the lock. |
+   | `KeyBleUserKey` | The user key, 32 hex digits. |
+   | `KeyBleUserId` | The user id, a number. |
+   | `KeyBleKeyCode` | Can stay empty. Only the pair command reads it, and pairing is not implemented. |
+   | `BlePowerValue` | Bluetooth transmit power. Can stay as it is. |
+
+   The commented lines at the end are optional settings: [syslog](#sending-the-log-to-a-syslog-server), the [regular status check](#regular-status-check) and [Home Assistant](#home-assistant).
+
+4. The bridge connects to the broker with TLS. For a broker without TLS, comment out `#define SECURE_MQTT_CON` in `src/main.cpp` and use the broker's plain port, usually `1883`.
+5. Connect the board by USB, then build and upload with [PlatformIO](https://platformio.org/) installed on your computer. The Docker scripts under [Development](#development) build the firmware but cannot upload it.
+
+   ```bash
+   pio run -e esp32dev -t upload
+   ```
+
+6. Watch the log with `pio device monitor`. `event=joined` says that WiFi is up, `event=connected` that the broker took the bridge, and `event=result_published` that the first status request is done. Its `state` is `timeout` when the lock did not answer.
+
+The bridge publishes the state at startup, after each command and after each [regular check or retry](#regular-status-check). All its topics start with the one in `MqttTopic`, except the [Home Assistant](#home-assistant) discovery topic.
 
 Endpoints are:
 
@@ -228,6 +235,8 @@ After the lock was turned by hand, the state can be out of date for up to one in
 ### Home Assistant
 
 After flashing, the lock appears in Home Assistant by itself, as one device. This needs Home Assistant 2024.11 or newer, with its MQTT integration on the same broker as the bridge. Before 2025.11, "Open", "Locking", "Unlocking" and "Opening" stay when no clear answer follows, until the next clear one; newer versions show "Unknown". While one of the three progress words stays, Home Assistant also greys out Open, and the Lock and Unlock buttons of its lock commands card. The button "Refresh status" still works and brings them back as soon as the lock answers.
+
+If the broker has an access list, the bridge's user needs the right to write the discovery topic `homeassistant/device/keyble_<address>/config` (another prefix, if you set `HA_DISCOVERY_PREFIX`, replaces `homeassistant`), `<topic>/availability` and `<topic>/lock_state`. It also needs what the bridge needs without Home Assistant: to read and write `<topic>/command`, and to write `<topic>/state`, `<topic>/task`, `<topic>/battery` and `<topic>/rssi`. `<topic>` is `MqttTopic`, and `<address>` is the lock's Bluetooth address as 12 digits in lower case, without colons. A broker like Mosquitto drops what the user may not write without an error, and the bridge still logs it as published.
 
 | Entity | Meaning |
 |---|---|
