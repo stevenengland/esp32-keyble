@@ -260,7 +260,7 @@ void Bridge::ignoreKeptCommand(const char *name) {
         Log::warning("MQTT", "clear_failed", {{"topic", topic}});
 }
 
-// Commands wait in arrival order and run one per BLE session (see startNextCommand).
+// Commands wait in arrival order and run one per BLE session (see startNextSession).
 // A command identical to the newest waiting one is coalesced into it: a repeated
 // lock, unlock, open, status or pair has nothing new to say.
 // Two toggles cancel each other out. That happens here, before the first one runs: otherwise the
@@ -533,11 +533,11 @@ void Bridge::loop() {
             }
         }
     }
-    // One command per BLE session, and only once the previous result is published.
-    if (!pendingCommands.empty() && !waitForAnswer && !statusUpdated) {
+    // One BLE session per command or regular check, and only once the previous result is published.
+    if (!waitForAnswer && !statusUpdated && (!pendingCommands.empty() || statusCheckIsDue())) {
         board.feedWatchdog(); // a packet that stalls can hold up each read for 15 s
         readArrivedCommands(); // safe even if the connection ends before the last read
-        startNextCommand();
+        startNextSession();
     }
 
     if (waitForAnswer)
@@ -564,7 +564,16 @@ void Bridge::restartWhenBleStackIsUnusable() {
     restartBoard("ble_link_stuck");
 }
 
-void Bridge::startNextCommand() {
+// A regular check notices a lock that was turned by hand.
+bool Bridge::statusCheckIsDue() {
+    if (config.statusCheckIntervalMin == 0)
+        return false;
+    return clock.millis() - lastSessionEndedAt >= config.statusCheckIntervalMin * 60 * 1000;
+}
+
+// Runs the oldest waiting command, or else the regular check. The check is never in the queue: it is the
+// status request of a session for which no command has arrived by the time WiFi goes off.
+void Bridge::startNextSession() {
     // A toggle needs to know the lock state. If it is not known, a status session runs first
     // and the toggle follows right after it. If the lock still does not tell (it is moving or
     // out of reach), the toggle ends here: that status session already published the outcome.
@@ -574,11 +583,10 @@ void Bridge::startNextCommand() {
         Log::warning("Command", "toggle_dropped", {{"state", lockStatusName(status)}});
         return;
     }
-    if (dropNextCommandWhenTooOld())
+    if (pendingCommands.empty())
+        Log::info("Command", "status_check_due");
+    else if (dropNextCommandWhenTooOld())
         return;
-    toggleAskedForStatus = pendingCommands.front().command == COMMAND_TOGGLE && !isKnownLockState(status);
-    if (toggleAskedForStatus)
-        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
 
     publish(MQTT_SUB, COMMAND_RESET);
 
@@ -591,12 +599,17 @@ void Bridge::startNextCommand() {
     // that a repeated "open" is merged with it and does not open the door again after the session, and
     // a second toggle can still cancel the first.
     readArrivedCommands();
-    const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
+    // Only now is it certain what runs, and so whether a toggle needs the state first.
+    const bool isCheck = pendingCommands.empty();
+    toggleAskedForStatus = !isCheck && pendingCommands.front().command == COMMAND_TOGGLE && !isKnownLockState(status);
+    const char command = isCheck || toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     const char action = command == COMMAND_TOGGLE ? (status == LOCKED ? COMMAND_UNLOCK : COMMAND_LOCK) : command;
     publishProgress(action);
     mqtt.disconnect(); // a session is no failure, so the broker must not publish the last will
     setWifi(false);
-    if (!toggleAskedForStatus) // otherwise the toggle still has to run
+    if (toggleAskedForStatus) // the toggle stays in the queue and still has to run
+        Log::info("Command", "toggle_needs_status", {{"state", lockStatusName(status)}});
+    else if (!isCheck)
         pendingCommands.pop_front();
 
     redLedOn(0);
@@ -679,6 +692,7 @@ void Bridge::finishCommandWhenAnswered() {
             statusUpdated = true;
             reconnectExpected = true;
             waitForAnswer = false;
+            lastSessionEndedAt = clock.millis();
         }
     }
 }

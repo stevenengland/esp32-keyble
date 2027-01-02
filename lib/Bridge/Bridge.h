@@ -13,6 +13,7 @@ struct BridgeConfig {
     std::string mqttTopic;
     std::string keyBleKeyCode;
     std::vector<RetainedMessage> announcements; // published after every connect to the broker
+    uint32_t statusCheckIntervalMin;            // from the end of the last session to the next check; 0: no checks
 };
 
 // MQTT <-> Smart Lock bridge: takes commands from MQTT, switches WiFi off while
@@ -47,7 +48,8 @@ private:
     void ignoreKeptCommand(const char *name);
     void enqueueCommand(char command);
     bool dropNextCommandWhenTooOld();
-    void startNextCommand();
+    bool statusCheckIsDue();
+    void startNextSession();
     void finishCommandWhenAnswered();
     void readArrivedCommands();
     bool commandMayWait();
@@ -88,6 +90,7 @@ private:
     // A BLE link stayed open, so the BLE stack cannot be used again before the next boot.
     bool bleStackUnusable = false;
     uint32_t starttime = 0;
+    uint32_t lastSessionEndedAt = 0;
     uint32_t lastIdleDeliveryAt = 0;
     int status = 0;
     // What the lock reported when the last command finished; publishState publishes it.
