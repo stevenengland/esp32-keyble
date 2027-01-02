@@ -1,5 +1,6 @@
 #include "HomeAssistant.h"
-#include <algorithm>
+#include <cctype>
+#include "Log.h"
 
 namespace HomeAssistant {
 namespace {
@@ -23,6 +24,22 @@ private:
 
     std::string members;
 };
+
+// The 12 hex digits in lower case, or nothing when the address is not written like "00:1a:22:aa:bb:cc".
+std::string addressDigits(const std::string &address) {
+    if (address.size() != 17)
+        return "";
+    std::string digits;
+    for (size_t i = 0; i < address.size(); i++) {
+        const unsigned char character = static_cast<unsigned char>(address[i]);
+        const bool colonPlace = i % 3 == 2;
+        if (colonPlace ? character != ':' : !std::isxdigit(character))
+            return "";
+        if (!colonPlace)
+            digits += static_cast<char>(std::tolower(character));
+    }
+    return digits;
+}
 
 std::string deviceDescription(const std::string &deviceId, const Settings &settings) {
     JsonObject device;
@@ -97,9 +114,12 @@ std::string deviceDescription(const std::string &deviceId, const Settings &setti
 } // namespace
 
 std::vector<RetainedMessage> discoveryMessages(const Settings &settings) {
-    std::string address = settings.lockAddress;
-    address.erase(std::remove(address.begin(), address.end(), ':'), address.end());
-    const std::string deviceId = "keyble_" + address;
+    const std::string digits = addressDigits(settings.lockAddress);
+    if (digits.empty()) {
+        Log::warning("MQTT", "discovery_skipped", {{"reason", "lock_address_invalid"}});
+        return {};
+    }
+    const std::string deviceId = "keyble_" + digits;
     return {{settings.discoveryPrefix + "/device/" + deviceId + "/config", deviceDescription(deviceId, settings)}};
 }
 } // namespace HomeAssistant

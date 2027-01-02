@@ -1,4 +1,5 @@
 #include <ArduinoJson.h>
+#include <set>
 #include <string>
 #include <unity.h>
 #include <vector>
@@ -250,6 +251,47 @@ void test_the_busy_entity_is_on_during_a_session() {
     TEST_ASSERT_EQUAL_STRING(home.option("busy", "payload_off").c_str(), home.state("busy").c_str());
 }
 
+void test_the_identifiers_come_from_the_address_of_the_lock() {
+    // Given an address in upper case, another topic and another name
+    HomeAssistant::Settings settings = defaultSettings();
+    settings.lockAddress = "00:1A:22:AA:BB:CC";
+    settings.deviceName = "Front door";
+    settings.mqttTopic = "another/topic";
+
+    // When the message is made
+    const std::vector<RetainedMessage> messages = HomeAssistant::discoveryMessages(settings);
+
+    // Then it has the topic and the identifiers that this lock always has
+    TEST_ASSERT_EQUAL(1, messages.size());
+    TEST_ASSERT_EQUAL_STRING(DISCOVERY_TOPIC.c_str(), messages[0].topic.c_str());
+    DynamicJsonDocument message = parsed(messages[0].message);
+    TEST_ASSERT_EQUAL_STRING("keyble_001a22aabbcc", message["device"]["identifiers"]);
+    std::set<std::string> ids;
+    for (JsonPair entity : message["components"].as<JsonObject>())
+        ids.insert(entity.value()["unique_id"].as<std::string>());
+    const std::set<std::string> expected = {"keyble_001a22aabbcc_lock", "keyble_001a22aabbcc_battery",
+                                            "keyble_001a22aabbcc_signal", "keyble_001a22aabbcc_busy",
+                                            "keyble_001a22aabbcc_refresh"};
+    TEST_ASSERT_TRUE(expected == ids);
+}
+
+void test_an_address_that_is_not_valid_gives_a_warning_and_no_message() {
+    for (const char *address : {"", "001a22aabbcc", "00:1a:22:aa:bb:c", "00:1a:22:aa:bb:cc:", "00-1a-22-aa-bb-cc",
+                                "00:1a:22:aa:bb:cg", "0:01a:22:aa:bb:cc"}) {
+        // Given settings with this address
+        HomeAssistant::Settings settings = defaultSettings();
+        settings.lockAddress = address;
+        LogCapture log;
+
+        // When the message is made
+        const std::vector<RetainedMessage> messages = HomeAssistant::discoveryMessages(settings);
+
+        // Then there is none, and the log says why
+        TEST_ASSERT_EQUAL_MESSAGE(0, messages.size(), address);
+        TEST_ASSERT_EQUAL(1, log.count("level=warning area=MQTT event=discovery_skipped reason=lock_address_invalid"));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect);
@@ -261,5 +303,7 @@ int main() {
     RUN_TEST(test_the_battery_entity_is_on_when_the_battery_is_low);
     RUN_TEST(test_the_signal_entity_shows_how_well_the_lock_is_heard);
     RUN_TEST(test_the_busy_entity_is_on_during_a_session);
+    RUN_TEST(test_the_identifiers_come_from_the_address_of_the_lock);
+    RUN_TEST(test_an_address_that_is_not_valid_gives_a_warning_and_no_message);
     return UNITY_END();
 }
