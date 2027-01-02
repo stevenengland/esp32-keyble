@@ -32,6 +32,10 @@ jobs:
           cp include/secrets.h.template include/secrets.h
           pio run -e esp32dev -e esp32dev_syslog
 
+      # The upload of a finished build compiles nothing. The version must not stop that.
+      - name: Run without compiling
+        run: pio run -e esp32dev -t nobuild
+
       # Unsent log lines survive a restart only in memory that is not cleared at startup.
       - name: Check the memory for the log
         run: |
@@ -39,3 +43,10 @@ jobs:
           $objdump -t .pio/build/esp32dev_syslog/firmware.elf | grep -E '\.noinit\s.*\bsyslogMemory$'
           $objdump -t .pio/build/esp32dev/firmware.elf > symbols.txt
           ! grep syslogMemory symbols.txt
+
+      # The build succeeds without a version, so a missing one shows only here.
+      - name: Check the version in the firmware
+        run: |
+          version=$(git --git-dir=.git describe --tags --always --dirty)
+          grep -qF "$version" .pio/build/esp32dev/firmware.bin
+          grep -qF "$version" .pio/build/esp32dev_syslog/firmware.bin

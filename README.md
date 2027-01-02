@@ -42,6 +42,9 @@ request. It also builds `esp32dev_syslog`, the firmware with a syslog server
 set. That environment is only built, never flashed: its address is reserved for
 documentation.
 
+Both scripts ask git on your computer for the [firmware version](#firmware-version),
+because in a git worktree the container cannot see the repository.
+
 To check the lock connection on the bench without MQTT, open the serial monitor
 (115200 baud) and send `1`: the bridge runs a status request exactly like MQTT
 command 1 and logs every step. Other commands are not accepted over serial.
@@ -233,6 +236,32 @@ Set them in `include/secrets.h` and build the firmware again. Every setting take
 | `HA_DEVICE_NAME` | `"eQ-3 Smart Lock"` | Name of the device. |
 
 Another name renames the device. Its identity comes from the lock's Bluetooth address, so it stays the same device with another name, topic or board. A value that cannot work stops the build, for example an empty name or a prefix with a slash at its end. Without a valid lock address no device appears, and the log says `event=discovery_skipped`.
+
+#### Firmware version
+
+The device shows the firmware version of the bridge, not of the lock. It comes from git at build time:
+
+- A commit with a tag shows the tag.
+- After later commits it shows the tag, the number of commits since then and `g` with the name of the commit, like `v1.0-3-g1a2b3c4`.
+- Without any tag it is the name of the commit.
+
+`-dirty` at the end means that files that git knows had changes that were not committed. A new file that was never added does not count, although it is compiled. After flashing, `git describe --tags --always --dirty` in the same unchanged checkout shows the same text.
+
+The environment variable `FIRMWARE_VERSION` sets the version of a build instead. It works with the Docker scripts too. In a POSIX shell it holds for one command:
+
+```bash
+FIRMWARE_VERSION=1.2 pio run -e esp32dev
+```
+
+In PowerShell it stays set until you remove it:
+
+```powershell
+$env:FIRMWARE_VERSION = "1.2"
+pio run -e esp32dev
+Remove-Item Env:FIRMWARE_VERSION
+```
+
+Characters other than letters, digits, `.`, `_`, `+`, `-` and `/` become `_`. Without the variable and without git the version is `unknown`, and the build goes on. Everybody who may see the device in Home Assistant can read the version.
 
 #### Automations
 

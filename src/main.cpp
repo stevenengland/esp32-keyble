@@ -301,7 +301,8 @@ void setup()
 
   bridge = new Bridge({MqttTopic, KeyBleKeyCode,
                        HomeAssistant::discoveryMessages(
-                           {HA_DISCOVERY == 1, HA_DISCOVERY_PREFIX, HA_DEVICE_NAME, KeyBleMac, MqttTopic})},
+                           {HA_DISCOVERY == 1, HA_DISCOVERY_PREFIX, HA_DEVICE_NAME, KeyBleMac, MqttTopic,
+                            FIRMWARE_VERSION})},
                       arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
   // Watch the boot too: the WiFi and MQTT waits in begin() feed the watchdog.
   esp_task_wdt_init(WDT_TIMEOUT, true); // Initialize ESP32 Task WDT

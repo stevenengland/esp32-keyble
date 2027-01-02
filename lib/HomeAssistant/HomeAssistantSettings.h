@@ -1,7 +1,7 @@
 #ifndef HOME_ASSISTANT_SETTINGS_H
 #define HOME_ASSISTANT_SETTINGS_H
 
-// Defaults of the optional HA_* settings. Include it after secrets.h.
+// Defaults of the optional HA_* settings, and of the version that the build gives. Include it after secrets.h.
 #ifndef HA_DISCOVERY
 #define HA_DISCOVERY 1
 #endif
@@ -10,6 +10,9 @@
 #endif
 #ifndef HA_DEVICE_NAME
 #define HA_DEVICE_NAME "eQ-3 Smart Lock"
+#endif
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "unknown"
 #endif
 
 namespace HomeAssistantSettings {
