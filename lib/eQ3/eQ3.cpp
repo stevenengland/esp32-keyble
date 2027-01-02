@@ -70,8 +70,8 @@ void eQ3::applyBleEvents() {
         lastReport.rssiMeasured = true;
         state.connectionState = FOUND;
     }
-    // Everybody who sends comes through here first. So a command that waits in an old session cannot move
-    // the lock in a later one, which may only ask for the status.
+    // The request calls and poll(), which alone writes to the lock, come through here first. So a command
+    // that waits in an old session cannot move the lock in a later one, which may only ask for the status.
     if (sessionOver.exchange(false)) {
         if (state.connectionState == SCANNING)
             transport.stopScan();
