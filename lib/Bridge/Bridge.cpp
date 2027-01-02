@@ -9,6 +9,7 @@ const std::string MQTT_PUB2 = "/task";
 const std::string MQTT_PUB3 = "/battery";
 const uint8_t BATTERY_LOW_FLAG = 0x80;
 const std::string MQTT_PUB4 = "/rssi";
+const std::string MQTT_LOCK_STATE = "/lock_state";
 const std::string MQTT_AVAILABILITY = "/availability";
 const std::string ONLINE = "online";
 const std::string OFFLINE = "offline"; // the broker publishes it when the connection breaks
@@ -115,6 +116,11 @@ bool movesTheLock(char command) {
 
 bool isKnownLockState(int status) {
     return status == 2 || status == 3 || status == 4; // unlocked, locked, open
+}
+
+// Anything else is no clear answer.
+const char *clearLockStateName(int status) {
+    return lockStatusName(isKnownLockState(status) ? status : UNKNOWN);
 }
 } // namespace
 
@@ -314,6 +320,7 @@ void Bridge::publishState() {
     const LockReport &report = finishedReport;
     status = report.status;
     bool accepted = publishRetained(MQTT_PUB, lockStatusName(status));
+    accepted &= publishRetained(MQTT_LOCK_STATE, clearLockStateName(status));
 
     clock.delay(100);
 
@@ -381,6 +388,7 @@ bool Bridge::setupMqtt() {
             } else {
                 Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
             }
+            publishAnnouncements();
             return true;
         }
 
@@ -400,6 +408,18 @@ bool Bridge::setupMqtt() {
         retryDelay = retryDelay * 2 > MQTT_RETRY_MAX_MS ? MQTT_RETRY_MAX_MS : retryDelay * 2;
     }
     return true;
+}
+
+// They can be long, so the log shows their size instead of the text.
+void Bridge::publishAnnouncements() {
+    for (const RetainedMessage &announcement : config.announcements) {
+        const bool accepted = mqtt.publishRetained(announcement.topic, announcement.message);
+        if (accepted)
+            Log::debug("MQTT", "published", {{"topic", announcement.topic}, {"size", announcement.message.size()}});
+        else
+            Log::warning("MQTT", "publish_failed",
+                         {{"topic", announcement.topic}, {"size", announcement.message.size()}});
+    }
 }
 
 // ---[Wifi Signalquality]-----------------------------------------------------
