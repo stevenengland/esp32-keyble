@@ -1623,6 +1623,35 @@ void test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing(
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
 }
 
+void test_the_progress_adds_no_wait_before_wifi_goes_off() {
+    // Given an idle bridge
+    SessionStart start;
+
+    // When the session for "lock" starts
+    start.board.mqtt.receive("3");
+    start.run(0, nullptr);
+
+    // Then the progress is out, and WiFi went off after the LED, radio and last waits only
+    TEST_ASSERT_TRUE(start.board.published("/lock_state", "locking"));
+    TEST_ASSERT_EQUAL_UINT32(300 + 400 + 300 + 200, start.wifiOffAfterMs);
+}
+
+void test_a_toggle_shows_progress_only_in_the_session_that_moves_the_lock() {
+    // Given a bridge that lost track of the state of a locked lock
+    SessionStart start;
+    bootWithUnknownLockState(start.board);
+    start.board.lock.lockStatus = FakeSmartLock::STATUS_LOCKED;
+    start.forgetThePast();
+
+    // When "toggle" arrives, which needs a status session first
+    start.board.mqtt.receive("5");
+    start.finish();
+
+    // Then the progress comes behind the state that the status session brought
+    const std::vector<std::string> expected = {"locked", "unlocking", "unlocked"};
+    TEST_ASSERT_TRUE(expected == start.board.publishedOn("/lock_state"));
+}
+
 void test_the_watchdog_is_fed_right_before_the_first_read() {
     // Given an idle bridge with two commands, and a read of the first one that took 15 seconds
     SessionStart start;
@@ -2349,6 +2378,8 @@ int main() {
     RUN_TEST(test_a_second_toggle_before_wifi_goes_off_cancels_the_first);
     RUN_TEST(test_a_command_before_wifi_goes_off_runs_after_the_toggle_that_asked_for_the_status);
     RUN_TEST(test_the_own_command_reset_is_read_before_wifi_goes_off_and_starts_nothing);
+    RUN_TEST(test_the_progress_adds_no_wait_before_wifi_goes_off);
+    RUN_TEST(test_a_toggle_shows_progress_only_in_the_session_that_moves_the_lock);
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_first_read);
     RUN_TEST(test_the_watchdog_is_fed_right_before_the_last_read);
     RUN_TEST(test_a_command_sent_while_wifi_is_off_does_not_run_later);

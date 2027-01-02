@@ -187,6 +187,42 @@ void test_the_lock_state_is_a_clear_answer_or_unknown() {
     }
 }
 
+void test_a_movement_shows_its_progress_and_then_the_result_or_unknown() {
+    const struct {
+        const char *command;
+        uint8_t before;
+        const char *progress; // the options whose words Home Assistant gets
+        const char *result;
+    } cases[] = {
+        {"3", FakeSmartLock::STATUS_UNLOCKED, "state_locking", "state_locked"},
+        {"2", FakeSmartLock::STATUS_LOCKED, "state_unlocking", "state_unlocked"},
+        {"4", FakeSmartLock::STATUS_LOCKED, "state_opening", "state_open"},
+        {"5", FakeSmartLock::STATUS_LOCKED, "state_unlocking", "state_unlocked"}, // toggle
+        {"5", FakeSmartLock::STATUS_UNLOCKED, "state_locking", "state_locked"},
+        {"5", FakeSmartLock::STATUS_OPEN, "state_locking", "state_locked"},
+    };
+    for (const auto &expected : cases) {
+        for (bool inRange : {true, false}) {
+            // Given a bridge that knows the state of the lock, which may be out of range by now
+            BridgeWithHomeAssistant home;
+            home.board.lock.lockStatus = expected.before;
+            home.send("refresh", "payload_press");
+            home.finish();
+            home.board.lock.inRange = inRange;
+
+            // When the session of the command starts
+            home.board.mqtt.receive(expected.command);
+            home.board.runUntil([&] { return !home.board.wifi.enabled; });
+
+            // Then Home Assistant has the word for the movement, and after the session the result
+            TEST_ASSERT_EQUAL_STRING(home.option("lock", expected.progress).c_str(), home.state("lock").c_str());
+            home.finish();
+            TEST_ASSERT_EQUAL_STRING(home.option("lock", inRange ? expected.result : "payload_reset").c_str(),
+                                     home.state("lock").c_str());
+        }
+    }
+}
+
 void test_the_refresh_button_only_asks_for_the_status() {
     // Given an idle bridge, and a lock that was turned by hand since
     BridgeWithHomeAssistant home;
@@ -419,6 +455,7 @@ int main() {
     RUN_TEST(test_every_entity_is_available_until_the_connection_breaks);
     RUN_TEST(test_the_log_shows_the_size_of_the_message_but_not_its_text);
     RUN_TEST(test_the_lock_state_is_a_clear_answer_or_unknown);
+    RUN_TEST(test_a_movement_shows_its_progress_and_then_the_result_or_unknown);
     RUN_TEST(test_the_refresh_button_only_asks_for_the_status);
     RUN_TEST(test_the_battery_entity_is_on_when_the_battery_is_low);
     RUN_TEST(test_the_signal_entity_shows_how_well_the_lock_is_heard);
