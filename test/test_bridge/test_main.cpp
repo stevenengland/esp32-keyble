@@ -4,80 +4,16 @@
 #include <unity.h>
 #include <vector>
 #include "Bridge.h"
-#include "FakeBoardServices.h"
-#include "FakeClock.h"
-#include "FakeSmartLock.h"
+#include "BridgeOnFakeBoard.h"
 #include "Log.h"
 #include "LogCapture.h"
-#include "eQ3.h"
 
 namespace {
-const std::string TOPIC = "home/door";
-const std::string LOCK_ADDRESS = "00:1a:22:aa:bb:cc";
-const std::string USER_KEY = "00112233445566778899aabbccddeeff";
 const std::string CARD_KEY = "ffeeddccbbaa99887766554433221100";
 const uint32_t WATCHDOG_PERIOD_MS = 20000; // WDT_TIMEOUT in src/main.cpp
 const uint32_t SECOND_MS = 1000;
 const uint32_t MQTT_LAST_RESORT_MS = 30 * 60 * SECOND_MS;
 const int FAILS_FOREVER = 1000000;
-const uint32_t RUNAWAY_MS = 24 * 60 * 60 * SECOND_MS; // a bridge still waiting after a virtual day is stuck
-
-uint32_t nextRandom = 0;
-uint32_t countingRandom() {
-    return nextRandom++;
-}
-
-// A bridge on fake hardware, wired the way src/main.cpp wires the board.
-struct BridgeOnFakeBoard {
-    FakeClock clock;
-    FakeSmartLock lock{LOCK_ADDRESS, USER_KEY, &clock};
-    FakeWifi wifi;
-    FakeMqtt mqtt{wifi, clock};
-    FakeBleRadio radio{clock};
-    FakeBoard board{clock};
-    FakeLogDelivery logDelivery{clock};
-    eQ3 keyble{lock, clock, countingRandom, LOCK_ADDRESS, USER_KEY, 1};
-    Bridge bridge;
-    std::function<void()> alsoWhileWaiting; // what a test adds to the other tasks
-    uint32_t startedAt = 0;                 // for the check that the bridge does not wait forever
-
-    explicit BridgeOnFakeBoard(const std::string &keyCard = "")
-        : bridge({TOPIC, keyCard}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
-        mqtt.onMessage = [this](const std::string &payload, bool kept) { bridge.onMqttMessage(payload, kept); };
-        // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
-        clock.whileWaiting = [this] {
-            if (clock.millis() - startedAt > RUNAWAY_MS)
-                TEST_FAIL_MESSAGE("the bridge is still waiting after a virtual day");
-            keyble.poll();
-            lock.deliverEvents();
-            if (alsoWhileWaiting)
-                alsoWhileWaiting();
-        };
-    }
-
-    void runUntil(std::function<bool()> done, uint32_t maxMs = 200000) {
-        uint32_t start = clock.millis();
-        while (!done() && clock.millis() - start < maxMs) {
-            bridge.loop();
-            keyble.poll();
-            lock.deliverEvents();
-            clock.advance(10);
-        }
-    }
-
-    // Every message published on a topic, oldest first.
-    std::vector<std::string> publishedOn(const std::string &suffix) {
-        std::vector<std::string> messages;
-        for (const auto &entry : mqtt.published)
-            if (entry.first == TOPIC + suffix)
-                messages.push_back(entry.second);
-        return messages;
-    }
-
-    bool published(const std::string &suffix, const std::string &message) {
-        return mqtt.lastPublished(TOPIC + suffix) == message;
-    }
-};
 
 // How long the bridge takes to boot when nothing is looked up.
 uint32_t bootMsWithoutLookup() {

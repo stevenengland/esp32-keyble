@@ -120,6 +120,9 @@ public:
         return keptMessages[topic];
     }
 
+    // Sets what the broker keeps for such a topic, as another client or a restart of the broker would.
+    void keep(const std::string &topic, const std::string &message) { keptMessages[topic] = message; }
+
     bool connect(const LastWill &will) override {
         connected(); // notices a session that is gone
         lastWill = will;
