@@ -277,6 +277,39 @@ void test_the_identifiers_come_from_the_address_of_the_lock() {
     TEST_ASSERT_TRUE(expected == ids);
 }
 
+// Home Assistant takes the entity IDs, which automations use, from the platform and the name.
+void test_each_entity_has_its_platform_and_name() {
+    const struct {
+        const char *entity;
+        const char *platform;
+        const char *name; // none: the entity has the device's name
+    } cases[] = {
+        {"lock", "lock", nullptr},
+        {"battery", "binary_sensor", "Battery"},
+        {"signal", "sensor", "Bluetooth signal"},
+        {"busy", "binary_sensor", "Busy"},
+        {"refresh", "button", "Refresh status"},
+    };
+
+    // Given a bridge that has booted
+    BridgeWithHomeAssistant home;
+
+    // When Home Assistant reads the entities
+    const JsonObject components = home.message["components"];
+
+    // Then there are these five. A lock without the member would be named after its platform.
+    TEST_ASSERT_EQUAL(5, components.size());
+    for (const auto &expected : cases) {
+        const JsonObject entity = components[expected.entity];
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(expected.platform, entity["platform"], expected.entity);
+        TEST_ASSERT_TRUE_MESSAGE(entity.containsKey("name"), expected.entity);
+        if (expected.name)
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(expected.name, entity["name"], expected.entity);
+        else
+            TEST_ASSERT_TRUE_MESSAGE(entity["name"].isNull(), expected.entity);
+    }
+}
+
 void test_an_address_that_is_not_valid_gives_a_warning_and_no_message() {
     for (const char *address : {"", "001a22aabbcc", "00:1a:22:aa:bb:c", "00:1a:22:aa:bb:cc:", "00-1a-22-aa-bb-cc",
                                 "00:1a:22:aa:bb:cg", "0:01a:22:aa:bb:cc"}) {
@@ -379,6 +412,7 @@ int main() {
     RUN_TEST(test_the_signal_entity_shows_how_well_the_lock_is_heard);
     RUN_TEST(test_the_busy_entity_is_on_during_a_session);
     RUN_TEST(test_the_identifiers_come_from_the_address_of_the_lock);
+    RUN_TEST(test_each_entity_has_its_platform_and_name);
     RUN_TEST(test_an_address_that_is_not_valid_gives_a_warning_and_no_message);
     RUN_TEST(test_without_discovery_the_broker_forgets_the_device);
     RUN_TEST(test_names_and_topics_arrive_as_they_are_set);
