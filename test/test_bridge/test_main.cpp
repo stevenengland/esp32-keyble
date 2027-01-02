@@ -2213,6 +2213,99 @@ void test_battery_and_signal_are_published_only_when_this_session_measured_them(
     }
 }
 
+// Breaks the connection once, right after the bridge has published this message.
+void breakConnectionAfter(SessionStart &start, const std::string &suffix, const std::string &message, bool wifiDrops) {
+    bool broken = false;
+    start.board.alsoWhileWaiting = [&start, suffix, message, wifiDrops, broken]() mutable {
+        if (broken || !start.board.published(suffix, message))
+            return;
+        broken = true;
+        if (wifiDrops)
+            start.board.wifi.dropConnection();
+        else
+            start.board.mqtt.dropSession();
+    };
+}
+
+void test_a_result_whose_connection_breaks_is_published_after_the_reconnect() {
+    for (bool wifiDrops : {false, true}) {
+        // Given a lock session that has started, and a status request behind it
+        SessionStart start;
+        start.board.mqtt.receive("3");
+        start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("1"); });
+        start.forgetThePast();
+
+        // When the connection breaks between the state and the rest of the result
+        breakConnectionAfter(start, "/state", "locked", wifiDrops);
+        start.finish();
+
+        // Then the whole result is published after the reconnect, before the next command starts
+        std::vector<std::string> lines;
+        for (const LogCapture::Entry &entry : start.log.entries)
+            lines.push_back(entry.line);
+        assertInOrder(lines, {
+            "event=published topic=home/door/state value=locked",
+            "event=publish_failed topic=home/door/task value=waiting",
+            "event=connected",
+            "event=published topic=home/door/state value=locked",
+            "event=published topic=home/door/task value=waiting",
+            "event=published topic=home/door/battery value=true",
+            "event=result_published state=locked",
+            "event=session_started command=status",
+        });
+
+        // And each of the two sessions counts as published once
+        TEST_ASSERT_EQUAL(2, start.log.count("event=result_published"));
+    }
+}
+
+void test_a_result_that_a_live_connection_refuses_does_not_block_the_next_command() {
+    // Given a bridge in a status session, and a connection that then refuses every message
+    SessionStart start;
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+    start.board.mqtt.refusesPublish = true;
+    start.finish();
+    TEST_ASSERT_TRUE(start.log.contains("level=warning area=MQTT event=publish_failed topic=home/door/state value=unlocked"));
+
+    // When the connection takes messages again and "lock" arrives
+    start.board.mqtt.refusesPublish = false;
+    start.board.mqtt.published.clear();
+    start.board.mqtt.receive("3");
+    start.finish();
+
+    // Then it runs, and the refused result does not come later
+    TEST_ASSERT_EQUAL_STRING("status lock", start.sessions().c_str());
+    const std::vector<std::string> expected = {"locked"};
+    TEST_ASSERT_TRUE(expected == start.board.publishedOn("/state"));
+}
+
+void test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refused() {
+    for (bool refused : {false, true}) {
+        // Given a status session whose Bluetooth link never closes
+        SessionStart start;
+        start.board.radio.linkChecksUntilClosed = -1;
+        start.board.mqtt.receive("1");
+        start.run(0, nullptr);
+
+        // When the connection breaks while the result is sent, or stays up and refuses it
+        start.board.mqtt.refusesPublish = refused;
+        if (!refused)
+            breakConnectionAfter(start, "/state", "unlocked", false);
+        bool restarted = false;
+        try {
+            start.finish();
+        } catch (const BoardRestarted &) {
+            restarted = true;
+        }
+
+        // Then the board restarts, but only after the broker has the whole result, if it can have it
+        TEST_ASSERT_TRUE(restarted);
+        TEST_ASSERT_EQUAL_STRING(refused ? "working" : "waiting", kept(start.board, "/task").c_str());
+        TEST_ASSERT_EQUAL(refused ? 0 : 1, start.log.count("event=result_published"));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2326,5 +2419,8 @@ int main() {
     RUN_TEST(test_a_lock_session_does_not_look_like_a_failure);
     RUN_TEST(test_the_broker_keeps_the_values_but_no_command);
     RUN_TEST(test_battery_and_signal_are_published_only_when_this_session_measured_them);
+    RUN_TEST(test_a_result_whose_connection_breaks_is_published_after_the_reconnect);
+    RUN_TEST(test_a_result_that_a_live_connection_refuses_does_not_block_the_next_command);
+    RUN_TEST(test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refused);
     return UNITY_END();
 }

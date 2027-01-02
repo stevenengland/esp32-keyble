@@ -310,7 +310,6 @@ bool Bridge::reportPublish(const std::string &topic, const std::string &message,
 }
 
 void Bridge::publishState() {
-    statusUpdated = false;
     const LockReport &report = finishedReport;
     status = report.status;
     bool accepted = publishRetained(MQTT_PUB, lockStatusName(status));
@@ -332,6 +331,10 @@ void Bridge::publishState() {
         rssi = Log::decimal(report.rssi);
         accepted &= publishRetained(MQTT_PUB4, rssi);
     }
+    // A result that a live connection refused is dropped, so that it never blocks the next command.
+    statusUpdated = !accepted && !mqtt.connected();
+    if (statusUpdated)
+        return;
     if (accepted)
         Log::info("MQTT", "result_published",
                   {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", rssi}});
@@ -510,7 +513,7 @@ void Bridge::deliverLogWhenIdle() {
 
 // The restart waits for the result of the session to be published, so it is not lost.
 void Bridge::restartWhenBleStackIsUnusable() {
-    if (!bleStackUnusable)
+    if (!bleStackUnusable || statusUpdated)
         return;
     restartBoard("ble_link_stuck");
 }
