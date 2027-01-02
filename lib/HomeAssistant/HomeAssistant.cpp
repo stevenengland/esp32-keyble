@@ -6,10 +6,27 @@ namespace HomeAssistant {
 namespace {
 const char *const MODEL = "eQ-3 Smart Lock";
 
-// A JSON object that is written as its members are added. Texts must not need escaping.
+// A text as JSON writes it. Bytes from 0x80 on pass unchanged: JSON is UTF-8, as the settings are.
+std::string quoted(const std::string &text) {
+    const char *const HEX_DIGITS = "0123456789abcdef";
+    std::string written = "\"";
+    for (const char character : text) {
+        const unsigned char byte = static_cast<unsigned char>(character);
+        if (byte < 0x20) {
+            written += std::string("\\u00") + HEX_DIGITS[byte >> 4] + HEX_DIGITS[byte & 0x0F];
+        } else {
+            if (character == '"' || character == '\\')
+                written += '\\';
+            written += character;
+        }
+    }
+    return written + '"';
+}
+
+// A JSON object that is written as its members are added. Member names must not need escaping.
 class JsonObject {
 public:
-    JsonObject &add(const char *name, const std::string &text) { return addWritten(name, '"' + text + '"'); }
+    JsonObject &add(const char *name, const std::string &text) { return addWritten(name, quoted(text)); }
     JsonObject &add(const char *name, const JsonObject &object) { return addWritten(name, object.json()); }
     JsonObject &addNull(const char *name) { return addWritten(name, "null"); }
     std::string json() const { return '{' + members + '}'; }
@@ -120,6 +137,7 @@ std::vector<RetainedMessage> discoveryMessages(const Settings &settings) {
         return {};
     }
     const std::string deviceId = "keyble_" + digits;
-    return {{settings.discoveryPrefix + "/device/" + deviceId + "/config", deviceDescription(deviceId, settings)}};
+    const std::string message = settings.discovery ? deviceDescription(deviceId, settings) : "";
+    return {{settings.discoveryPrefix + "/device/" + deviceId + "/config", message}};
 }
 } // namespace HomeAssistant

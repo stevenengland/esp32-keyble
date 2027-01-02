@@ -1,10 +1,12 @@
 #include <ArduinoJson.h>
+#include <cstdio>
 #include <set>
 #include <string>
 #include <unity.h>
 #include <vector>
 #include "BridgeOnFakeBoard.h"
 #include "HomeAssistant.h"
+#include "HomeAssistantSettings.h"
 #include "Log.h"
 #include "LogCapture.h"
 
@@ -292,6 +294,79 @@ void test_an_address_that_is_not_valid_gives_a_warning_and_no_message() {
     }
 }
 
+void test_without_discovery_the_broker_forgets_the_device() {
+    // Given a broker that keeps the message of an earlier build, and a build without discovery
+    HomeAssistant::Settings settings = defaultSettings();
+    settings.discovery = false;
+    BridgeOnFakeBoard board("", HomeAssistant::discoveryMessages(settings));
+    board.mqtt.keep(DISCOVERY_TOPIC, "the old message");
+
+    // When the bridge connects
+    board.bridge.begin();
+
+    // Then the broker keeps nothing on that topic any more
+    TEST_ASSERT_EQUAL_STRING("", board.mqtt.kept(DISCOVERY_TOPIC).c_str());
+}
+
+void test_names_and_topics_arrive_as_they_are_set() {
+    // Given a name and a topic with everything that JSON gives a meaning
+    HomeAssistant::Settings settings = defaultSettings();
+    settings.deviceName = "T\xC3\xBCr \"1\" \\ {[,:]}";
+    settings.mqttTopic = "home/\"door\"\\\t\x01";
+
+    // When the message is made
+    DynamicJsonDocument message = parsed(HomeAssistant::discoveryMessages(settings)[0].message);
+
+    // Then a parser reads the same text again
+    TEST_ASSERT_EQUAL_STRING(settings.deviceName.c_str(), message["device"]["name"]);
+    TEST_ASSERT_EQUAL_STRING((settings.mqttTopic + "/command").c_str(), message["components"]["lock"]["command_topic"]);
+}
+
+// What the compiler says about the settings header with these macros; empty when it builds.
+std::string compileSettingsWith(const std::string &macros) {
+    const std::string command =
+        "g++ -std=c++11 -fsyntax-only -x c++ " + macros + " lib/HomeAssistant/HomeAssistantSettings.h 2>&1";
+    FILE *compiler = popen(command.c_str(), "r");
+    TEST_ASSERT_NOT_NULL(compiler);
+    std::string output;
+    char part[256];
+    while (fgets(part, sizeof(part), compiler))
+        output += part;
+    return pclose(compiler) == 0 ? "" : output;
+}
+
+void test_a_setting_that_is_not_allowed_fails_the_build_with_a_clear_message() {
+    const struct {
+        const char *macro;
+        const char *message;
+    } cases[] = {
+        {"-DHA_DISCOVERY=2", "HA_DISCOVERY must be 0 or 1"},
+        {"-DHA_DISCOVERY=-1", "HA_DISCOVERY must be 0 or 1"},
+        {"-DHA_DISCOVERY_PREFIX='\"\"'", "HA_DISCOVERY_PREFIX must be a topic"},
+        {"-DHA_DISCOVERY_PREFIX='\"home/+\"'", "HA_DISCOVERY_PREFIX must be a topic"},
+        {"-DHA_DISCOVERY_PREFIX='\"home/#\"'", "HA_DISCOVERY_PREFIX must be a topic"},
+        {"-DHA_DISCOVERY_PREFIX='\"home/\"'", "HA_DISCOVERY_PREFIX must be a topic"},
+        {"-DHA_DISCOVERY_PREFIX='\"ho\\tme\"'", "HA_DISCOVERY_PREFIX must be a topic"},
+        {"-DHA_DEVICE_NAME='\"\"'", "HA_DEVICE_NAME must not be empty"},
+        {"-DHA_DEVICE_NAME='\"Front\\ndoor\"'", "HA_DEVICE_NAME must not be empty"},
+    };
+    for (const auto &expected : cases)
+        TEST_ASSERT_TRUE_MESSAGE(compileSettingsWith(expected.macro).find(expected.message) != std::string::npos,
+                                 expected.macro);
+}
+
+void test_allowed_settings_and_no_settings_build() {
+    for (const char *macros : {"", "-DHA_DISCOVERY=0", "-DHA_DISCOVERY=1", "-DHA_DISCOVERY_PREFIX='\"my/prefix 1\"'",
+                               "-DHA_DEVICE_NAME='\"T\xC3\xBCr \\\"1\\\"\"'"})
+        TEST_ASSERT_EQUAL_STRING("", compileSettingsWith(macros).c_str());
+}
+
+void test_the_settings_have_their_defaults() {
+    TEST_ASSERT_EQUAL(1, HA_DISCOVERY);
+    TEST_ASSERT_EQUAL_STRING("homeassistant", HA_DISCOVERY_PREFIX);
+    TEST_ASSERT_EQUAL_STRING("eQ-3 Smart Lock", HA_DEVICE_NAME);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect);
@@ -305,5 +380,10 @@ int main() {
     RUN_TEST(test_the_busy_entity_is_on_during_a_session);
     RUN_TEST(test_the_identifiers_come_from_the_address_of_the_lock);
     RUN_TEST(test_an_address_that_is_not_valid_gives_a_warning_and_no_message);
+    RUN_TEST(test_without_discovery_the_broker_forgets_the_device);
+    RUN_TEST(test_names_and_topics_arrive_as_they_are_set);
+    RUN_TEST(test_a_setting_that_is_not_allowed_fails_the_build_with_a_clear_message);
+    RUN_TEST(test_allowed_settings_and_no_settings_build);
+    RUN_TEST(test_the_settings_have_their_defaults);
     return UNITY_END();
 }
