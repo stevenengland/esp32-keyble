@@ -10,6 +10,7 @@
 #include "secrets.h"
 #include "HomeAssistant.h"
 #include "HomeAssistantSettings.h"
+#include "BridgeSettings.h"
 #include <esp_task_wdt.h>
 #include <esp_system.h>
 #include "Bridge.h"
@@ -302,7 +303,8 @@ void setup()
   bridge = new Bridge({MqttTopic, KeyBleKeyCode,
                        HomeAssistant::discoveryMessages(
                            {HA_DISCOVERY == 1, HA_DISCOVERY_PREFIX, HA_DEVICE_NAME, KeyBleMac, MqttTopic,
-                            FIRMWARE_VERSION})},
+                            FIRMWARE_VERSION}),
+                       STATUS_CHECK_INTERVAL_MIN},
                       arduinoWifi, arduinoMqtt, bleRadio, board, arduinoClock, *keyble, logDelivery);
   // Watch the boot too: the WiFi and MQTT waits in begin() feed the watchdog.
   esp_task_wdt_init(WDT_TIMEOUT, true); // Initialize ESP32 Task WDT

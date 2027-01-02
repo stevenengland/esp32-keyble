@@ -8,6 +8,7 @@
 #include <string>
 #include <unity.h>
 #include <vector>
+#include "Compiler.h"
 #include "FakeClock.h"
 #include "FakeSyslogNetwork.h"
 #include "Log.h"
@@ -115,15 +116,7 @@ const IpAddress FOUND_ADDRESS = {{198, 51, 100, 7}};
 // What the compiler says about the settings header with these macros; empty when it accepts them.
 // The tests run in the project folder.
 std::string compileSettingsWith(const std::string &macros) {
-    const std::string command =
-        "g++ -std=c++11 -fsyntax-only -x c++ -Ilib/Platform " + macros + " lib/Syslog/SyslogSettings.h 2>&1";
-    FILE *compiler = popen(command.c_str(), "r");
-    TEST_ASSERT_NOT_NULL(compiler);
-    std::string output;
-    char part[256];
-    while (fgets(part, sizeof(part), compiler))
-        output += part;
-    return pclose(compiler) == 0 ? "" : output;
+    return compilerOutput("-Ilib/Platform " + macros + " lib/Syslog/SyslogSettings.h");
 }
 // A receiver that closes, and may answer the bridge's bytes with a reset right after that, as lwIP
 // shows it: a read reports the reset only when it has arrived by then. A read that has reached the

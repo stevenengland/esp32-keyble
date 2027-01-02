@@ -5,6 +5,7 @@
 #include <unity.h>
 #include <vector>
 #include "BridgeOnFakeBoard.h"
+#include "Compiler.h"
 #include "HomeAssistant.h"
 #include "HomeAssistantSettings.h"
 #include "Log.h"
@@ -405,15 +406,7 @@ void test_names_and_topics_arrive_as_they_are_set() {
 
 // What the compiler says about the settings header with these macros; empty when it builds.
 std::string compileSettingsWith(const std::string &macros) {
-    const std::string command =
-        "g++ -std=c++11 -fsyntax-only -x c++ " + macros + " lib/HomeAssistant/HomeAssistantSettings.h 2>&1";
-    FILE *compiler = popen(command.c_str(), "r");
-    TEST_ASSERT_NOT_NULL(compiler);
-    std::string output;
-    char part[256];
-    while (fgets(part, sizeof(part), compiler))
-        output += part;
-    return pclose(compiler) == 0 ? "" : output;
+    return compilerOutput(macros + " lib/HomeAssistant/HomeAssistantSettings.h");
 }
 
 void test_a_setting_that_is_not_allowed_fails_the_build_with_a_clear_message() {

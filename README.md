@@ -186,7 +186,7 @@ Step by step setup:
 - You well be redirected to the main page of AutoConnect.
 - Click on "Home" to see the entered credentials.
 - Now everthing is set up and the ESP publishes its states to the given MQTT Broker.
-- It publishes the state once on startup and has then to be triggert from outside.
+- It publishes the state at startup, after each command and after each [regular check](#regular-status-check).
 - I use Node Red to get the locks state every 25 seconds to check for changes.
 
 The bridge publishes to the given topic you entered at setup.
@@ -208,6 +208,20 @@ A lock session takes the bridge off WiFi for a moment. `/availability` stays `on
 Send commands without the retain flag. The bridge ignores a command that the broker kept and sends after a (re)connect, and clears it there. A command that moves the lock is also dropped when it has waited for more than 60 seconds, for example because the lock did not answer the command before it. Two toggles that wait together cancel each other out, and only the status is requested.
 
 The /task endpoint is usefull, because the ESP toggles between WiFi and BLE connections. If the bridge is connected to WiFi and recieves a command via MQTT, it disables WiFi, connects to the lock via BLE, reconnects after the BLE task has finished and publishes the new state to the mqtt broker.
+
+### Regular status check
+
+The bridge asks the lock for its state by itself, so that a lock turned by hand is noticed. By default it does so 60 minutes after the last session of any kind. A check sends the lock a status request and moves nothing. It refreshes the state, the battery and the signal. It also runs without Home Assistant.
+
+Set the interval in `include/secrets.h` and build the firmware again. It takes effect at build time, and any other value stops the build.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `STATUS_CHECK_INTERVAL_MIN` | `60` | Minutes from the end of the last session to the next check: 5 to 10080 (one week). `0` switches the checks off. |
+
+**A command sent during a check is lost without a message**, because the bridge is off WiFi, as in every session. Measured sessions took 9 to 42 seconds; without an answer it is up to about 80 seconds, plus the time to reconnect. A command that arrives before WiFi goes off runs in place of the check. With `0` the bridge never contacts the lock by itself after the request at boot.
+
+After the lock was turned by hand, the state can be out of date for up to one interval. How much battery of the lock the checks cost was not measured. The log says `event=status_check_due` when a check begins.
 
 ### Home Assistant
 

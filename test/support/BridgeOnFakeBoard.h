@@ -6,6 +6,7 @@
 #include <unity.h>
 #include <vector>
 #include "Bridge.h"
+#include "BridgeSettings.h"
 #include "FakeBoardServices.h"
 #include "FakeClock.h"
 #include "FakeSmartLock.h"
@@ -37,8 +38,10 @@ struct BridgeOnFakeBoard {
     uint32_t startedAt = 0;                 // for the check that the bridge does not wait forever
 
     explicit BridgeOnFakeBoard(const std::string &keyCard = "",
-                               const std::vector<RetainedMessage> &announcements = {})
-        : bridge({TOPIC, keyCard, announcements}, wifi, mqtt, radio, board, clock, keyble, logDelivery) {
+                               const std::vector<RetainedMessage> &announcements = {},
+                               uint32_t statusCheckIntervalMin = STATUS_CHECK_INTERVAL_MIN)
+        : bridge({TOPIC, keyCard, announcements, statusCheckIntervalMin}, wifi, mqtt, radio, board, clock, keyble,
+                 logDelivery) {
         mqtt.onMessage = [this](const std::string &payload, bool kept) { bridge.onMqttMessage(payload, kept); };
         // While the Arduino loop sleeps, the lock worker task and the BLE stack keep going.
         clock.whileWaiting = [this] {
