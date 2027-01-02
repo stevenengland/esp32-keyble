@@ -117,7 +117,10 @@ JsonObject refreshButton(const std::string &deviceId, const std::string &mqttTop
 
 std::string deviceDescription(const std::string &deviceId, const Settings &settings) {
     JsonObject device;
-    device.add("identifiers", deviceId).add("name", settings.deviceName).add("model", MODEL).add("sw_version", settings.firmwareVersion);
+    device.add("identifiers", deviceId)
+        .add("name", settings.deviceName)
+        .add("model", MODEL)
+        .add("sw_version", settings.firmwareVersion);
     JsonObject origin;
     origin.add("name", "esp32-keyble");
 
