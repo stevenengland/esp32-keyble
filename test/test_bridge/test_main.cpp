@@ -5,6 +5,7 @@
 #include <vector>
 #include "Bridge.h"
 #include "BridgeOnFakeBoard.h"
+#include "Compiler.h"
 #include "Log.h"
 #include "LogCapture.h"
 
@@ -2596,6 +2597,52 @@ void test_the_interval_is_right_when_the_clock_wraps() {
     TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
 }
 
+// What the compiler says about the settings header with these macros; empty when it builds.
+std::string compileSettingsWith(const std::string &macros) {
+    return compilerOutput(macros + " lib/Bridge/BridgeSettings.h");
+}
+
+void test_an_interval_that_is_not_allowed_fails_the_build_with_a_clear_message() {
+    for (const char *minutes : {"-5", "1", "4", "10081", "4294967356", "0.5", "60.5"})
+        TEST_ASSERT_TRUE_MESSAGE(compileSettingsWith(std::string("-DSTATUS_CHECK_INTERVAL_MIN=") + minutes)
+                                         .find("STATUS_CHECK_INTERVAL_MIN must be 0") != std::string::npos,
+                                 minutes);
+}
+
+void test_an_allowed_interval_and_no_interval_build() {
+    for (const char *macro : {"", "-DSTATUS_CHECK_INTERVAL_MIN=0", "-DSTATUS_CHECK_INTERVAL_MIN=5",
+                              "-DSTATUS_CHECK_INTERVAL_MIN=10080"})
+        TEST_ASSERT_EQUAL_STRING("", compileSettingsWith(macro).c_str());
+}
+
+void test_the_interval_is_60_minutes_by_default() {
+    TEST_ASSERT_EQUAL(60, STATUS_CHECK_INTERVAL_MIN);
+}
+
+void test_the_interval_can_be_set_and_0_switches_the_checks_off() {
+    for (uint32_t minutes : {0, 5, 10080}) {
+        // Given a booted bridge with this interval
+        LogCapture log;
+        BridgeOnFakeBoard board("", {}, minutes);
+        board.bridge.begin();
+        board.runUntil([&] { return board.published("/task", "waiting"); });
+        const auto pass = [&](uint32_t ms) {
+            board.clock.advance(ms);
+            board.startedAt = board.clock.millis();
+            board.runUntil([] { return false; }, 100 * SECOND_MS);
+        };
+
+        // When its time is almost over, or a week when it has none, and then over
+        pass((minutes ? minutes : 10080) * MINUTE_MS - 3 * MINUTE_MS);
+        const int early = log.count("event=session_started");
+        pass(3 * MINUTE_MS);
+
+        // Then the request at boot is followed by one check, or by none at 0
+        TEST_ASSERT_EQUAL(1, early);
+        TEST_ASSERT_EQUAL(minutes ? 2 : 1, log.count("event=session_started"));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2727,5 +2774,9 @@ int main() {
     RUN_TEST(test_the_watchdog_is_fed_before_a_check_looks_for_commands);
     RUN_TEST(test_a_connection_that_ends_while_a_check_looks_for_commands_comes_back_first);
     RUN_TEST(test_the_interval_is_right_when_the_clock_wraps);
+    RUN_TEST(test_an_interval_that_is_not_allowed_fails_the_build_with_a_clear_message);
+    RUN_TEST(test_an_allowed_interval_and_no_interval_build);
+    RUN_TEST(test_the_interval_is_60_minutes_by_default);
+    RUN_TEST(test_the_interval_can_be_set_and_0_switches_the_checks_off);
     return UNITY_END();
 }

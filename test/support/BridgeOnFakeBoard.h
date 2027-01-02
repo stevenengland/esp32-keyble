@@ -6,6 +6,7 @@
 #include <unity.h>
 #include <vector>
 #include "Bridge.h"
+#include "BridgeSettings.h"
 #include "FakeBoardServices.h"
 #include "FakeClock.h"
 #include "FakeSmartLock.h"
@@ -38,7 +39,7 @@ struct BridgeOnFakeBoard {
 
     explicit BridgeOnFakeBoard(const std::string &keyCard = "",
                                const std::vector<RetainedMessage> &announcements = {},
-                               uint32_t statusCheckIntervalMin = 60)
+                               uint32_t statusCheckIntervalMin = STATUS_CHECK_INTERVAL_MIN)
         : bridge({TOPIC, keyCard, announcements, statusCheckIntervalMin}, wifi, mqtt, radio, board, clock, keyble,
                  logDelivery) {
         mqtt.onMessage = [this](const std::string &payload, bool kept) { bridge.onMqttMessage(payload, kept); };
