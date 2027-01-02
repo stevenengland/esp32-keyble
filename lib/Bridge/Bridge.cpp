@@ -9,6 +9,9 @@ const std::string MQTT_PUB2 = "/task";
 const std::string MQTT_PUB3 = "/battery";
 const uint8_t BATTERY_LOW_FLAG = 0x80;
 const std::string MQTT_PUB4 = "/rssi";
+const std::string MQTT_AVAILABILITY = "/availability";
+const std::string ONLINE = "online";
+const std::string OFFLINE = "offline"; // the broker publishes it when the connection breaks
 
 // The first character of an MQTT command payload.
 const char COMMAND_STATUS = '1';
@@ -288,8 +291,16 @@ bool Bridge::dropNextCommandWhenTooOld() {
 
 // ---[MQTTpublish]-------------------------------------------------------------
 bool Bridge::publish(const std::string &topicSuffix, const std::string &message) {
-    std::string topic = config.mqttTopic + topicSuffix;
-    bool accepted = mqtt.publish(topic, message);
+    const std::string topic = config.mqttTopic + topicSuffix;
+    return reportPublish(topic, message, mqtt.publish(topic, message));
+}
+
+bool Bridge::publishRetained(const std::string &topicSuffix, const std::string &message) {
+    const std::string topic = config.mqttTopic + topicSuffix;
+    return reportPublish(topic, message, mqtt.publishRetained(topic, message));
+}
+
+bool Bridge::reportPublish(const std::string &topic, const std::string &message, bool accepted) {
     if (accepted)
         Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
     else
@@ -353,13 +364,15 @@ bool Bridge::setupMqtt() {
             return false;
         }
         Log::debug("MQTT", "connecting");
-        if (mqtt.connect()) {
+        if (mqtt.connect({config.mqttTopic + MQTT_AVAILABILITY, OFFLINE})) {
             Log::info("MQTT", "connected");
             std::string topic = config.mqttTopic + MQTT_SUB;
-            if (mqtt.subscribe(topic))
+            if (mqtt.subscribe(topic)) {
                 Log::debug("MQTT", "subscribe_sent", {{"topic", topic}}); // the client ignores the acknowledgement
-            else
+                publishRetained(MQTT_AVAILABILITY, ONLINE);
+            } else {
                 Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
+            }
             return true;
         }
 
@@ -525,6 +538,7 @@ void Bridge::startNextCommand() {
     // that a repeated "open" is merged with it and does not open the door again after the session, and
     // a second toggle can still cancel the first.
     readArrivedCommands();
+    mqtt.disconnect(); // a session is no failure, so the broker must not publish the last will
     setWifi(false);
     const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     if (!toggleAskedForStatus) // otherwise the toggle still has to run

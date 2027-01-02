@@ -2078,6 +2078,92 @@ void test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one() {
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
 }
 
+// What the broker keeps for one of the bridge's topics.
+std::string kept(BridgeOnFakeBoard &board, const std::string &suffix) {
+    return board.mqtt.kept(TOPIC + suffix);
+}
+
+void test_the_broker_keeps_online_until_the_connection_breaks_and_offline_after_that() {
+    // Given an idle bridge
+    SessionStart start;
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+
+    // When the connection breaks
+    start.board.mqtt.dropSession();
+
+    // Then whoever asks the broker finds "offline", until the bridge is back
+    TEST_ASSERT_EQUAL_STRING("offline", kept(start.board, "/availability").c_str());
+    start.board.bridge.loop();
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+}
+
+void test_the_bridge_is_online_only_once_it_has_subscribed() {
+    // Given a bridge that boots
+    BridgeOnFakeBoard board;
+    LogCapture log;
+
+    // When it has connected for the first time
+    board.bridge.begin();
+
+    // Then it subscribed before it said "online"
+    std::vector<std::string> lines;
+    for (const LogCapture::Entry &entry : log.entries)
+        lines.push_back(entry.line);
+    assertInOrder(lines, {
+        "event=connected",
+        "event=subscribe_sent topic=home/door/command",
+        "event=published topic=home/door/availability value=online",
+    });
+}
+
+void test_a_connection_that_breaks_before_a_session_is_a_failure_until_the_bridge_is_back() {
+    for (bool wifiDrops : {false, true}) {
+        // Given an idle bridge that prepares a status session
+        SessionStart start;
+        start.board.mqtt.receive("1");
+
+        // When the broker connection or WiFi breaks before the bridge says goodbye
+        start.run(2, [&] {
+            if (wifiDrops)
+                start.board.wifi.dropConnection();
+            else
+                start.board.mqtt.dropSession();
+        });
+
+        // Then the broker says "offline", and "online" again after the session
+        TEST_ASSERT_EQUAL_STRING("offline", kept(start.board, "/availability").c_str());
+        start.finish();
+        TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+    }
+}
+
+void test_a_bridge_whose_subscription_is_refused_is_not_online() {
+    // Given a connection that refuses the subscription, so that no command can arrive
+    BridgeOnFakeBoard board;
+    board.mqtt.refusesSubscribe = true;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it does not claim to be there
+    TEST_ASSERT_EQUAL_STRING("", kept(board, "/availability").c_str());
+}
+
+void test_a_lock_session_does_not_look_like_a_failure() {
+    // Given an idle bridge
+    SessionStart start;
+
+    // When a status session runs
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // Then the broker still says "online" while WiFi is off, and published no last will up to the end
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(0, start.board.mqtt.lastWillsPublished);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2184,5 +2270,10 @@ int main() {
     RUN_TEST(test_three_toggles_are_one);
     RUN_TEST(test_a_toggle_behind_an_expired_command_is_dropped_with_it);
     RUN_TEST(test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one);
+    RUN_TEST(test_the_broker_keeps_online_until_the_connection_breaks_and_offline_after_that);
+    RUN_TEST(test_the_bridge_is_online_only_once_it_has_subscribed);
+    RUN_TEST(test_a_connection_that_breaks_before_a_session_is_a_failure_until_the_bridge_is_back);
+    RUN_TEST(test_a_bridge_whose_subscription_is_refused_is_not_online);
+    RUN_TEST(test_a_lock_session_does_not_look_like_a_failure);
     return UNITY_END();
 }

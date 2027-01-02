@@ -25,16 +25,26 @@ struct TlsError {
     std::string text;
 };
 
+// What the broker publishes, retained, when the connection breaks without a disconnect().
+struct LastWill {
+    std::string topic;
+    std::string message;
+};
+
 class MqttConnection {
 public:
     virtual ~MqttConnection() = default;
-    virtual bool connect() = 0;
+    virtual bool connect(const LastWill &will) = 0;
+    // Says goodbye, so that the broker does not publish the last will. Returns when the goodbye has had
+    // time to leave the board. Does nothing without a connection.
+    virtual void disconnect() = 0;
     virtual bool connected() = 0;
     virtual int state() = 0; // PubSubClient connection state code
     virtual TlsError lastTlsError() = 0;
     // False when the connection did not take the request.
     virtual bool subscribe(const std::string &topic) = 0;
     virtual bool publish(const std::string &topic, const std::string &message) = 0;
+    virtual bool publishRetained(const std::string &topic, const std::string &message) = 0; // the broker keeps it
     virtual bool clearRetained(const std::string &topic) = 0; // the broker forgets the message it keeps
     virtual bool hasUnreadData() = 0; // true while loop() still has something to read
     virtual void loop() = 0;          // reads at most one packet

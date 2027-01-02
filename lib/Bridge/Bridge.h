@@ -37,6 +37,8 @@ private:
     void setWifi(bool active);
     int wifiSignalQuality();
     bool publish(const std::string &topicSuffix, const std::string &message); // false when refused
+    bool publishRetained(const std::string &topicSuffix, const std::string &message); // the broker keeps it
+    bool reportPublish(const std::string &topic, const std::string &message, bool accepted);
     void publishState();
     void ignoreKeptCommand(const char *name);
     void enqueueCommand(char command);
