@@ -178,7 +178,7 @@ Every setting is compiled into the firmware, so build and upload it again after 
    | `MqttServerName` | IPv4 address of the MQTT broker, written with commas: `MqttServerName(192, 0, 2, 10)`. A host name does not work. |
    | `MqttPort` | The broker's port for TLS, usually `8883`. |
    | `MqttUserName`, `MqttUserPass` | The bridge's user and password on the broker. |
-   | `MqttTopic` | The first part of every topic of the bridge, without a slash at the end, for example `"keyble"`. It is also the MQTT client id, so two bridges on one broker need different ones. |
+   | `MqttTopic` | The first part of every topic of the bridge except the [Home Assistant](#home-assistant) discovery topic, without a slash at the end, for example `"keyble"`. It is also the MQTT client id, so two bridges on one broker need different ones. |
    | `KeyBleMac` | The lock's address in lower case with colons, like `"00:1a:22:aa:bb:cc"`. In upper case the bridge does not find the lock. |
    | `KeyBleUserKey` | The user key, 32 hex digits. |
    | `KeyBleUserId` | The user id, a number. |
@@ -196,7 +196,7 @@ Every setting is compiled into the firmware, so build and upload it again after 
 
 6. Watch the log with `pio device monitor`. `event=joined` says that WiFi is up, `event=connected` that the broker took the bridge, and `event=result_published` that the first status request is done. Its `state` is `timeout` when the lock did not answer.
 
-The bridge publishes the state at startup, after each command and after each [regular check or retry](#regular-status-check). All its topics start with the one in `MqttTopic`.
+The bridge publishes the state at startup, after each command and after each [regular check or retry](#regular-status-check). All its topics start with the one in `MqttTopic`, except the [Home Assistant](#home-assistant) discovery topic.
 
 Endpoints are:
 
