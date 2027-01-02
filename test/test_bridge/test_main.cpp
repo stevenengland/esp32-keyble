@@ -2306,6 +2306,29 @@ void test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refu
     }
 }
 
+void test_a_connection_that_breaks_while_the_result_is_sent_is_a_warning() {
+    const struct {
+        bool wifiDrops;
+        const char *line;
+    } cases[] = {
+        {false, "level=warning area=MQTT event=connection_lost"},
+        {true, "level=warning area=WiFi event=connection_lost"},
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge in a status session
+        SessionStart start;
+        start.board.mqtt.receive("1");
+        start.run(0, nullptr);
+
+        // When the connection breaks between the state and the rest of the result
+        breakConnectionAfter(start, "/state", "unlocked", expected.wifiDrops);
+        start.finish();
+
+        // Then the loss is a warning, as it is for an idle bridge
+        TEST_ASSERT_EQUAL_MESSAGE(1, start.log.count(expected.line), expected.line);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2422,5 +2445,6 @@ int main() {
     RUN_TEST(test_a_result_whose_connection_breaks_is_published_after_the_reconnect);
     RUN_TEST(test_a_result_that_a_live_connection_refuses_does_not_block_the_next_command);
     RUN_TEST(test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refused);
+    RUN_TEST(test_a_connection_that_breaks_while_the_result_is_sent_is_a_warning);
     return UNITY_END();
 }

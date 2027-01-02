@@ -310,6 +310,7 @@ bool Bridge::reportPublish(const std::string &topic, const std::string &message,
 }
 
 void Bridge::publishState() {
+    reconnectExpected = false;
     const LockReport &report = finishedReport;
     status = report.status;
     bool accepted = publishRetained(MQTT_PUB, lockStatusName(status));
@@ -457,8 +458,7 @@ void Bridge::loop() {
     // Wifi reconnect
     if (wifiActive) {
         if (!wifi.isConnected()) {
-            // A waiting result means that the reconnect is expected.
-            if (statusUpdated)
+            if (reconnectExpected)
                 Log::debug("WiFi", "rejoining");
             else
                 Log::warning("WiFi", "connection_lost");
@@ -469,8 +469,7 @@ void Bridge::loop() {
             if (!mqtt.connected()) {
                 redLedOn(0);
                 if (wifi.isConnected()) {
-                    // A waiting result means that the reconnect is expected.
-                    if (statusUpdated)
+                    if (reconnectExpected)
                         Log::debug("MQTT", "reconnecting");
                     else
                         Log::warning("MQTT", "connection_lost");
@@ -634,6 +633,7 @@ void Bridge::finishCommandWhenAnswered() {
 
             greenLedOn(100);
             statusUpdated = true;
+            reconnectExpected = true;
             waitForAnswer = false;
         }
     }
