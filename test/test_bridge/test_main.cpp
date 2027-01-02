@@ -2164,6 +2164,55 @@ void test_a_lock_session_does_not_look_like_a_failure() {
     TEST_ASSERT_EQUAL(0, start.board.mqtt.lastWillsPublished);
 }
 
+void test_the_broker_keeps_the_values_but_no_command() {
+    // Given an idle bridge with a lock that is unlocked, heard at -70 dBm and has a good battery
+    SessionStart start;
+
+    // When a status session starts
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // Then the broker keeps "working", and after the session the result
+    TEST_ASSERT_EQUAL_STRING("working", kept(start.board, "/task").c_str());
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("unlocked", kept(start.board, "/state").c_str());
+    TEST_ASSERT_EQUAL_STRING("waiting", kept(start.board, "/task").c_str());
+    TEST_ASSERT_EQUAL_STRING("true", kept(start.board, "/battery").c_str());
+    TEST_ASSERT_EQUAL_STRING("-70", kept(start.board, "/rssi").c_str());
+
+    // And the command reset went out without the retain flag
+    TEST_ASSERT_TRUE(start.board.published("/command", "0"));
+    TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+}
+
+void test_battery_and_signal_are_published_only_when_this_session_measured_them() {
+    const struct {
+        bool heard;
+        size_t signals;
+        const char *line;
+    } cases[] = {
+        {false, 0, "event=result_published state=timeout battery=unknown rssi=unknown"},
+        {true, 1, "event=result_published state=timeout battery=unknown rssi=-91"},
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge that knows both values from its boot session
+        SessionStart start;
+
+        // When the lock is not heard any more, or is heard but takes no connection
+        start.board.lock.inRange = expected.heard;
+        start.board.lock.acceptsConnections = false;
+        start.board.lock.rssi = -91;
+        start.board.mqtt.receive("1");
+        start.finish();
+
+        // Then no old value is published as if it were new
+        TEST_ASSERT_EQUAL_STRING("timeout", kept(start.board, "/state").c_str());
+        TEST_ASSERT_EQUAL(0, start.board.publishedOn("/battery").size());
+        TEST_ASSERT_EQUAL(expected.signals, start.board.publishedOn("/rssi").size());
+        TEST_ASSERT_TRUE_MESSAGE(start.log.contains(expected.line), expected.line);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2275,5 +2324,7 @@ int main() {
     RUN_TEST(test_a_connection_that_breaks_before_a_session_is_a_failure_until_the_bridge_is_back);
     RUN_TEST(test_a_bridge_whose_subscription_is_refused_is_not_online);
     RUN_TEST(test_a_lock_session_does_not_look_like_a_failure);
+    RUN_TEST(test_the_broker_keeps_the_values_but_no_command);
+    RUN_TEST(test_battery_and_signal_are_published_only_when_this_session_measured_them);
     return UNITY_END();
 }

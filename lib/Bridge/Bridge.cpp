@@ -313,24 +313,28 @@ void Bridge::publishState() {
     statusUpdated = false;
     const LockReport &report = finishedReport;
     status = report.status;
-    bool accepted = publish(MQTT_PUB, lockStatusName(status));
+    bool accepted = publishRetained(MQTT_PUB, lockStatusName(status));
 
     clock.delay(100);
 
-    accepted &= publish(MQTT_PUB2, "waiting");
+    accepted &= publishRetained(MQTT_PUB2, "waiting");
 
     const char *battery = "unknown";
     // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
     if (report.rawData.size() > 1) {
         bool batteryLow = (static_cast<uint8_t>(report.rawData[1]) & BATTERY_LOW_FLAG) != 0;
-        accepted &= publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        accepted &= publishRetained(MQTT_PUB3, batteryLow ? "false" : "true");
         battery = batteryLow ? "low" : "good";
     }
 
-    accepted &= publish(MQTT_PUB4, Log::decimal(report.rssi));
+    std::string rssi = "unknown";
+    if (report.rssiMeasured) {
+        rssi = Log::decimal(report.rssi);
+        accepted &= publishRetained(MQTT_PUB4, rssi);
+    }
     if (accepted)
         Log::info("MQTT", "result_published",
-                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", report.rssi}});
+                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", rssi}});
     Log::debug("Command", "waiting_for_command");
 }
 
@@ -531,7 +535,7 @@ void Bridge::startNextCommand() {
 
     Log::debug("BLE", "radio_on");
     bleRadio.powerOn();
-    publish(MQTT_PUB2, "working");
+    publishRetained(MQTT_PUB2, "working");
     pause(200);
 
     // Nothing may come between the last read and WiFi off. The command stays in the queue until then, so

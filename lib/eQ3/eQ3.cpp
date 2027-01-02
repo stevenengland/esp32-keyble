@@ -67,6 +67,7 @@ void eQ3::applyBleEvents() {
     }
     if (lockSeen.exchange(false) && state.connectionState == SCANNING) {
         lastReport.rssi = lockRssi;
+        lastReport.rssiMeasured = true;
         state.connectionState = FOUND;
     }
 }
@@ -179,6 +180,8 @@ void eQ3::markAwaitingAnswer() {
         return;
     }
     lastReport.status = LOCK_STATUS_AWAITING_ANSWER;
+    lastReport.rssiMeasured = false;
+    lastReport.rawData.clear();
 }
 
 LockReport eQ3::markAnswerTimedOut(LockReport inHand) {

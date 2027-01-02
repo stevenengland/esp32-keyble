@@ -734,6 +734,46 @@ void test_an_answer_with_a_wrong_authentication_value_is_logged_as_an_error() {
     TEST_ASSERT_TRUE(log.contains("level=error area=Lock event=message_rejected reason=wrong_auth_value"));
 }
 
+void test_a_new_request_forgets_the_battery_and_the_signal_of_the_last_one() {
+    // Given a lock that has answered a request
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [&] { return keyble.report().status != LOCK_STATUS_AWAITING_ANSWER; });
+    TEST_ASSERT_TRUE(keyble.report().rssiMeasured);
+    TEST_ASSERT_FALSE(keyble.report().rawData.empty());
+    keyble.endSession();
+
+    // When the next request is about to be sent
+    keyble.markAwaitingAnswer();
+
+    // Then neither value passes for a new one
+    TEST_ASSERT_FALSE(keyble.report().rssiMeasured);
+    TEST_ASSERT_TRUE(keyble.report().rawData.empty());
+}
+
+void test_a_lock_that_is_heard_but_does_not_answer_has_a_signal_and_no_battery() {
+    // Given a lock that advertises but refuses connections
+    FakeClock clock;
+    FakeSmartLock radio(LOCK_ADDRESS, USER_KEY, &clock);
+    radio.acceptsConnections = false;
+    radio.rssi = -91;
+    eQ3 keyble(radio, clock, countingRandom, LOCK_ADDRESS, USER_KEY, USER_ID);
+    keyble.markAwaitingAnswer();
+
+    // When the status is requested and the caller gives up
+    keyble.updateInfo();
+    runUntil(keyble, radio, clock, [] { return false; }, 10000);
+    const LockReport outcome = keyble.markAnswerTimedOut(keyble.report());
+
+    // Then only the signal was measured
+    TEST_ASSERT_TRUE(outcome.rssiMeasured);
+    TEST_ASSERT_EQUAL(-91, outcome.rssi);
+    TEST_ASSERT_TRUE(outcome.rawData.empty());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_status_request_reports_the_lock_status);
@@ -773,5 +813,7 @@ int main() {
     RUN_TEST(test_raw_lock_data_is_logged_at_trace_only);
     RUN_TEST(test_a_repeated_security_counter_is_a_warning_without_the_numbers);
     RUN_TEST(test_an_answer_with_a_wrong_authentication_value_is_logged_as_an_error);
+    RUN_TEST(test_a_new_request_forgets_the_battery_and_the_signal_of_the_last_one);
+    RUN_TEST(test_a_lock_that_is_heard_but_does_not_answer_has_a_signal_and_no_battery);
     return UNITY_END();
 }

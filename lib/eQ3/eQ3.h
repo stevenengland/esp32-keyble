@@ -26,7 +26,8 @@
 struct LockReport {
     int status = UNKNOWN;
     int rssi = 0;
-    std::string rawData; // the lock's status answer; byte 1 holds the battery flag
+    bool rssiMeasured = false; // the lock was heard since markAwaitingAnswer()
+    std::string rawData;       // the lock's status answer, empty until it comes; byte 1 holds the battery flag
 };
 
 class eQ3 : public BleTransportListener {
@@ -94,7 +95,7 @@ public:
     // mutex for longer than a moment (it is connecting), the snapshot says "awaiting an
     // answer": ask again later.
     LockReport report();
-    // Call before sending a request: the status of an earlier request must not pass for its answer.
+    // Call before sending a request: nothing from an earlier request must pass for its answer.
     void markAwaitingAnswer();
     // Gives up waiting for the answer and returns the outcome, taken in the same mutex hold:
     // an answer that arrived meanwhile is kept and returned instead of the timeout. If the
