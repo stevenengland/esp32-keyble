@@ -186,7 +186,7 @@ Step by step setup:
 - You well be redirected to the main page of AutoConnect.
 - Click on "Home" to see the entered credentials.
 - Now everthing is set up and the ESP publishes its states to the given MQTT Broker.
-- It publishes the state at startup, after each command and after each [regular check](#regular-status-check).
+- It publishes the state at startup, after each command and after each [regular check or retry](#regular-status-check).
 - I use Node Red to get the locks state every 25 seconds to check for changes.
 
 The bridge publishes to the given topic you entered at setup.
@@ -217,11 +217,13 @@ Set the interval in `include/secrets.h` and build the firmware again. It takes e
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `STATUS_CHECK_INTERVAL_MIN` | `60` | Minutes from the end of the last session to the next check: 5 to 10080 (one week). `0` switches the checks off. |
+| `STATUS_CHECK_INTERVAL_MIN` | `60` | Minutes from the end of the last session to the next check: 5 to 10080 (one week). `0` switches every check and every retry off. |
 
-**A command sent during a check is lost without a message**, because the bridge is off WiFi, as in every session. Measured sessions took 9 to 42 seconds; without an answer it is up to about 80 seconds, plus the time to reconnect. A command that arrives before WiFi goes off runs in place of the check. With `0` the bridge never contacts the lock by itself after the request at boot.
+After any session without a clear answer (locked, unlocked or open) the bridge asks for the state up to two more times: 5 minutes after the end of that session, and 5 minutes after the end of the first retry. Then the interval applies again. This follows a check, the request at boot, and also a command of yours that failed. **A retry only asks for the state. It never repeats the command that failed**, and a clear answer does not bring that command back. A clear answer ends the retries, and a new command takes their place.
 
-After the lock was turned by hand, the state can be out of date for up to one interval. How much battery of the lock the checks cost was not measured. The log says `event=status_check_due` when a check begins.
+**A command sent during a check or a retry is lost without a message**, because the bridge is off WiFi, as in every session. Measured sessions took 9 to 42 seconds; without an answer it is up to about 80 seconds, plus the time to reconnect. A command that arrives before WiFi goes off runs in place of the check or the retry. With `0` the bridge never contacts the lock by itself after the request at boot, also not after a failed command.
+
+After the lock was turned by hand, the state can be out of date for up to one interval. How much battery of the lock the checks cost was not measured. The log says `event=status_check_due` when a check begins, and `event=status_retry_due` when a retry does.
 
 ### Home Assistant
 
