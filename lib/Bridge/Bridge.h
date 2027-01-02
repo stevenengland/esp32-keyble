@@ -74,6 +74,7 @@ private:
     // Commands received but not yet run, oldest first. Each runs in its own BLE session.
     std::deque<PendingCommand> pendingCommands;
     bool wifiActive = false;
+    // A session's result is not out yet. No next command and no planned restart until it is.
     bool statusUpdated = false;
     bool waitForAnswer = false;
     // The queued toggle's lock state was unknown, so a status session was run in front of it.
