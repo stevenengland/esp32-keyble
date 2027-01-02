@@ -2501,6 +2501,101 @@ void test_a_command_that_the_broker_kept_does_not_take_the_place_of_a_check() {
     TEST_ASSERT_EQUAL(0, messagesTo(start.board.lock, MOVEMENT));
 }
 
+void test_a_check_waits_until_the_bridge_is_connected() {
+    for (bool wifiDrops : {false, true}) {
+        // Given a bridge that loses WiFi or the broker when a check is due
+        CheckStart start(FakeSmartLock::STATUS_LOCKED);
+        if (wifiDrops)
+            start.board.wifi.dropConnection();
+        else
+            start.board.mqtt.dropSession();
+        start.board.mqtt.connectFailures = 2;
+        const int attempts = start.board.mqtt.connectAttempts;
+
+        // When it gets its connections back
+        start.board.runUntil([&] { return !start.board.wifi.enabled; });
+
+        // Then the check starts only behind the last attempt
+        TEST_ASSERT_EQUAL(attempts + 3, start.board.mqtt.connectAttempts);
+        start.finish();
+        TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    }
+}
+
+void test_a_check_waits_until_every_message_is_read() {
+    // Given an idle bridge for which a check is due, and a "lock" behind more messages than one pass reads
+    CheckStart start(FakeSmartLock::STATUS_UNLOCKED);
+    for (int i = 0; i < 100; i++)
+        start.board.mqtt.receive("0");
+    start.board.mqtt.receive("3");
+
+    // When the bridge goes on
+    start.finish();
+
+    // Then "lock" is not lost, and no check ran in front of it
+    TEST_ASSERT_EQUAL_STRING("lock", start.sessions().c_str());
+}
+
+void test_the_watchdog_is_fed_before_a_check_looks_for_commands() {
+    // Given an idle bridge for which a check is due, and a read that took 15 seconds
+    CheckStart start(FakeSmartLock::STATUS_LOCKED);
+    std::vector<uint32_t> unfedMs;
+    start.board.mqtt.onMessage = [&](const std::string &, bool) {
+        unfedMs.push_back(start.board.board.unfedMs());
+        start.board.clock.advance(unfedMs.size() == 1 ? 15 * SECOND_MS : 0);
+    };
+    start.board.mqtt.receive("0");
+    start.board.mqtt.receive("0");
+
+    // When the bridge looks for a command before it starts the check
+    start.run(0, nullptr);
+
+    // Then the watchdog has its full period for that
+    TEST_ASSERT_EQUAL_UINT32(0, unfedMs.at(1));
+}
+
+void test_a_connection_that_ends_while_a_check_looks_for_commands_comes_back_first() {
+    // Given an idle bridge for which a check is due, with two messages to read in front of it
+    CheckStart start(FakeSmartLock::STATUS_LOCKED);
+    int messages = 0;
+    start.board.mqtt.onMessage = [&](const std::string &, bool) {
+        if (++messages == 2)
+            start.board.mqtt.dropSession();
+    };
+    start.board.mqtt.receive("0");
+    start.board.mqtt.receive("0");
+    const int attempts = start.board.mqtt.connectAttempts;
+
+    // When the connection ends with the second one
+    start.board.runUntil([&] { return !start.board.wifi.enabled; });
+
+    // Then the bridge connects again before it starts the check
+    TEST_ASSERT_EQUAL(attempts + 1, start.board.mqtt.connectAttempts);
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+}
+
+void test_the_interval_is_right_when_the_clock_wraps() {
+    // Given a bridge whose last session ends 30 minutes before its clock starts again at 0
+    SessionStart start;
+    start.board.clock.advance(UINT32_MAX - 30 * MINUTE_MS - start.board.clock.millis());
+    start.board.startedAt = start.board.clock.millis();
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    start.forgetThePast();
+
+    // When 50 minutes pass, and then another 15
+    start.board.clock.advance(50 * MINUTE_MS);
+    start.finish();
+    const std::string tooEarly = start.sessions();
+    start.board.clock.advance(15 * MINUTE_MS);
+    start.finish();
+
+    // Then the check comes only behind the whole interval, and once
+    TEST_ASSERT_EQUAL_STRING("", tooEarly.c_str());
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2627,5 +2722,10 @@ int main() {
     RUN_TEST(test_a_toggle_that_takes_the_place_of_a_check_moves_nothing_before_a_clear_answer);
     RUN_TEST(test_what_arrives_together_before_wifi_goes_off_leaves_no_check_behind);
     RUN_TEST(test_a_command_that_the_broker_kept_does_not_take_the_place_of_a_check);
+    RUN_TEST(test_a_check_waits_until_the_bridge_is_connected);
+    RUN_TEST(test_a_check_waits_until_every_message_is_read);
+    RUN_TEST(test_the_watchdog_is_fed_before_a_check_looks_for_commands);
+    RUN_TEST(test_a_connection_that_ends_while_a_check_looks_for_commands_comes_back_first);
+    RUN_TEST(test_the_interval_is_right_when_the_clock_wraps);
     return UNITY_END();
 }

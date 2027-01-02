@@ -568,7 +568,10 @@ void Bridge::restartWhenBleStackIsUnusable() {
 bool Bridge::statusCheckIsDue() {
     if (config.statusCheckIntervalMin == 0)
         return false;
-    return clock.millis() - lastSessionEndedAt >= config.statusCheckIntervalMin * 60 * 1000;
+    if (clock.millis() - lastSessionEndedAt < config.statusCheckIntervalMin * 60 * 1000)
+        return false;
+    board.feedWatchdog(); // a packet that stalls can hold up each read for 15 s
+    return !commandMayWait() && mqtt.connected(); // in this order: a read can end the connection
 }
 
 // Runs the oldest waiting command, or else the regular check. The check is never in the queue: it is the
