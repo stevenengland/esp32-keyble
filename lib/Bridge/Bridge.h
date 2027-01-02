@@ -37,6 +37,8 @@ private:
     void setWifi(bool active);
     int wifiSignalQuality();
     bool publish(const std::string &topicSuffix, const std::string &message); // false when refused
+    bool publishRetained(const std::string &topicSuffix, const std::string &message); // the broker keeps it
+    bool reportPublish(const std::string &topic, const std::string &message, bool accepted);
     void publishState();
     void ignoreKeptCommand(const char *name);
     void enqueueCommand(char command);
@@ -72,7 +74,10 @@ private:
     // Commands received but not yet run, oldest first. Each runs in its own BLE session.
     std::deque<PendingCommand> pendingCommands;
     bool wifiActive = false;
+    // A session's result is not out yet. No next command and no planned restart until it is.
     bool statusUpdated = false;
+    // A session had WiFi off and the result is not sent yet. A lost connection is no warning then.
+    bool reconnectExpected = false;
     bool waitForAnswer = false;
     // The queued toggle's lock state was unknown, so a status session was run in front of it.
     bool toggleAskedForStatus = false;

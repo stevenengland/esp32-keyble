@@ -55,26 +55,51 @@ public:
 
 void MqttCallback(char *topic, byte *payload, unsigned int length);
 
+// How long the goodbye to the broker gets to leave the board before WiFi goes off.
+const uint32_t MQTT_GOODBYE_MS = 200;
+
 class ArduinoMqtt : public MqttConnection
 {
 public:
   explicit ArduinoMqtt(PubSubClient &client) : client(client) {}
-  bool connect() override
+  bool connect(const LastWill &will) override
   {
     client.setServer(MqttServerName, MqttPort);
     client.setCallback(&MqttCallback);
-    return client.connect(MqttTopic.c_str(), MqttUserName.c_str(), MqttUserPass.c_str());
+    makeRoomToConnect(will);
+    return client.connect(MqttTopic.c_str(), MqttUserName.c_str(), MqttUserPass.c_str(),
+                          will.topic.c_str(), MQTTQOS0, true, will.message.c_str());
+  }
+  void disconnect() override
+  {
+    if (!client.connected())
+      return;
+    client.disconnect();
+    ::delay(MQTT_GOODBYE_MS);
   }
   bool connected() override { return client.connected(); }
   int state() override { return client.state(); }
   TlsError lastTlsError() override; // defined behind wifiClient
   bool subscribe(const std::string &topic) override { return client.subscribe(topic.c_str()); }
   bool publish(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str()); }
+  bool publishRetained(const std::string &topic, const std::string &message) override { return client.publish(topic.c_str(), message.c_str(), true); }
   bool clearRetained(const std::string &topic) override { return client.publish(topic.c_str(), "", true); }
   bool hasUnreadData() override; // defined behind wifiClient
   void loop() override { client.loop(); }
 
 private:
+  // The client gives up on a connect packet that does not fit its buffer. Every other packet of the bridge
+  // is smaller than this one. Never call this in the message callback: the client reads from the buffer there.
+  void makeRoomToConnect(const LastWill &will)
+  {
+    size_t size = MQTT_MAX_HEADER_SIZE + 10; // protocol name, version, flags, keep-alive
+    const std::string *const texts[] = {&MqttTopic, &will.topic, &will.message, &MqttUserName, &MqttUserPass};
+    for (const std::string *text : texts)
+      size += 2 + text->size(); // each behind its length
+    if (size > client.getBufferSize())
+      client.setBufferSize(size);
+  }
+
   PubSubClient &client;
 };
 

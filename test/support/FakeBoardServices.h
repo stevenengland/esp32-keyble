@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,6 +79,7 @@ public:
     bool refusesPublish = false;
     bool refusesSubscribe = false;
     TlsError tlsError{0, ""};
+    int lastWillsPublished = 0;
 
     // A message as it reaches the bridge.
     struct Message {
@@ -107,14 +109,20 @@ public:
     void dropSession() {
         if (!session)
             return;
-        session = false;
-        subscribedTopic.clear();
-        incoming.clear();
-        unreadAcknowledgements = 0;
+        endSession();
+        keptMessages[lastWill.topic] = lastWill.message;
+        lastWillsPublished++;
     }
 
-    bool connect() override {
+    // What the broker keeps for a topic other than the command topic (see retained).
+    std::string kept(const std::string &topic) {
         connected(); // notices a session that is gone
+        return keptMessages[topic];
+    }
+
+    bool connect(const LastWill &will) override {
+        connected(); // notices a session that is gone
+        lastWill = will;
         connectAttempts++;
         attemptTimes.push_back(clock.millis());
         if (connectAttempts == dropWifiAfterAttempts)
@@ -132,6 +140,11 @@ public:
         if (!wifi.isConnected() || wifi.drops != sessionWifiDrops)
             dropSession();
         return session;
+    }
+
+    void disconnect() override {
+        if (connected())
+            endSession();
     }
 
     int state() override { return session ? 0 : failureState; }
@@ -154,6 +167,16 @@ public:
         // Sent without the retain flag, as on the board: what the broker keeps stays as it is.
         if (topic == subscribedTopic)
             incoming.push_back(message);
+        return true;
+    }
+
+    bool publishRetained(const std::string &topic, const std::string &message) override {
+        if (!publish(topic, message))
+            return false;
+        if (topic == subscribedTopic)
+            retained = message;
+        else
+            keptMessages[topic] = message;
         return true;
     }
 
@@ -191,8 +214,17 @@ public:
     }
 
 private:
+    void endSession() {
+        session = false;
+        subscribedTopic.clear();
+        incoming.clear();
+        unreadAcknowledgements = 0;
+    }
+
     FakeWifi &wifi;
     Clock &clock;
+    LastWill lastWill;
+    std::map<std::string, std::string> keptMessages; // by topic
     bool session = false;
     std::string subscribedTopic;
     int sessionWifiDrops = 0;

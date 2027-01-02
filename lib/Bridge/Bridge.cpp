@@ -9,6 +9,9 @@ const std::string MQTT_PUB2 = "/task";
 const std::string MQTT_PUB3 = "/battery";
 const uint8_t BATTERY_LOW_FLAG = 0x80;
 const std::string MQTT_PUB4 = "/rssi";
+const std::string MQTT_AVAILABILITY = "/availability";
+const std::string ONLINE = "online";
+const std::string OFFLINE = "offline"; // the broker publishes it when the connection breaks
 
 // The first character of an MQTT command payload.
 const char COMMAND_STATUS = '1';
@@ -288,8 +291,16 @@ bool Bridge::dropNextCommandWhenTooOld() {
 
 // ---[MQTTpublish]-------------------------------------------------------------
 bool Bridge::publish(const std::string &topicSuffix, const std::string &message) {
-    std::string topic = config.mqttTopic + topicSuffix;
-    bool accepted = mqtt.publish(topic, message);
+    const std::string topic = config.mqttTopic + topicSuffix;
+    return reportPublish(topic, message, mqtt.publish(topic, message));
+}
+
+bool Bridge::publishRetained(const std::string &topicSuffix, const std::string &message) {
+    const std::string topic = config.mqttTopic + topicSuffix;
+    return reportPublish(topic, message, mqtt.publishRetained(topic, message));
+}
+
+bool Bridge::reportPublish(const std::string &topic, const std::string &message, bool accepted) {
     if (accepted)
         Log::debug("MQTT", "published", {{"topic", topic}, {"value", message}});
     else
@@ -299,27 +310,35 @@ bool Bridge::publish(const std::string &topicSuffix, const std::string &message)
 }
 
 void Bridge::publishState() {
-    statusUpdated = false;
+    reconnectExpected = false;
     const LockReport &report = finishedReport;
     status = report.status;
-    bool accepted = publish(MQTT_PUB, lockStatusName(status));
+    bool accepted = publishRetained(MQTT_PUB, lockStatusName(status));
 
     clock.delay(100);
 
-    accepted &= publish(MQTT_PUB2, "waiting");
+    accepted &= publishRetained(MQTT_PUB2, "waiting");
 
     const char *battery = "unknown";
     // Only bit 7 of status byte 1 is the battery flag; the lock sets other bits too (e.g. 0x11).
     if (report.rawData.size() > 1) {
         bool batteryLow = (static_cast<uint8_t>(report.rawData[1]) & BATTERY_LOW_FLAG) != 0;
-        accepted &= publish(MQTT_PUB3, batteryLow ? "false" : "true");
+        accepted &= publishRetained(MQTT_PUB3, batteryLow ? "false" : "true");
         battery = batteryLow ? "low" : "good";
     }
 
-    accepted &= publish(MQTT_PUB4, Log::decimal(report.rssi));
+    std::string rssi = "unknown";
+    if (report.rssiMeasured) {
+        rssi = Log::decimal(report.rssi);
+        accepted &= publishRetained(MQTT_PUB4, rssi);
+    }
+    // A result that a live connection refused is dropped, so that it never blocks the next command.
+    statusUpdated = !accepted && !mqtt.connected();
+    if (statusUpdated)
+        return;
     if (accepted)
         Log::info("MQTT", "result_published",
-                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", report.rssi}});
+                  {{"state", lockStatusName(status)}, {"battery", battery}, {"rssi", rssi}});
     Log::debug("Command", "waiting_for_command");
 }
 
@@ -353,13 +372,15 @@ bool Bridge::setupMqtt() {
             return false;
         }
         Log::debug("MQTT", "connecting");
-        if (mqtt.connect()) {
+        if (mqtt.connect({config.mqttTopic + MQTT_AVAILABILITY, OFFLINE})) {
             Log::info("MQTT", "connected");
             std::string topic = config.mqttTopic + MQTT_SUB;
-            if (mqtt.subscribe(topic))
+            if (mqtt.subscribe(topic)) {
                 Log::debug("MQTT", "subscribe_sent", {{"topic", topic}}); // the client ignores the acknowledgement
-            else
+                publishRetained(MQTT_AVAILABILITY, ONLINE);
+            } else {
                 Log::error("MQTT", "subscribe_failed", {{"topic", topic}});
+            }
             return true;
         }
 
@@ -437,8 +458,7 @@ void Bridge::loop() {
     // Wifi reconnect
     if (wifiActive) {
         if (!wifi.isConnected()) {
-            // A waiting result means that the reconnect is expected.
-            if (statusUpdated)
+            if (reconnectExpected)
                 Log::debug("WiFi", "rejoining");
             else
                 Log::warning("WiFi", "connection_lost");
@@ -449,8 +469,7 @@ void Bridge::loop() {
             if (!mqtt.connected()) {
                 redLedOn(0);
                 if (wifi.isConnected()) {
-                    // A waiting result means that the reconnect is expected.
-                    if (statusUpdated)
+                    if (reconnectExpected)
                         Log::debug("MQTT", "reconnecting");
                     else
                         Log::warning("MQTT", "connection_lost");
@@ -493,7 +512,7 @@ void Bridge::deliverLogWhenIdle() {
 
 // The restart waits for the result of the session to be published, so it is not lost.
 void Bridge::restartWhenBleStackIsUnusable() {
-    if (!bleStackUnusable)
+    if (!bleStackUnusable || statusUpdated)
         return;
     restartBoard("ble_link_stuck");
 }
@@ -518,13 +537,14 @@ void Bridge::startNextCommand() {
 
     Log::debug("BLE", "radio_on");
     bleRadio.powerOn();
-    publish(MQTT_PUB2, "working");
+    publishRetained(MQTT_PUB2, "working");
     pause(200);
 
     // Nothing may come between the last read and WiFi off. The command stays in the queue until then, so
     // that a repeated "open" is merged with it and does not open the door again after the session, and
     // a second toggle can still cancel the first.
     readArrivedCommands();
+    mqtt.disconnect(); // a session is no failure, so the broker must not publish the last will
     setWifi(false);
     const char command = toggleAskedForStatus ? COMMAND_STATUS : pendingCommands.front().command;
     if (!toggleAskedForStatus) // otherwise the toggle still has to run
@@ -613,6 +633,7 @@ void Bridge::finishCommandWhenAnswered() {
 
             greenLedOn(100);
             statusUpdated = true;
+            reconnectExpected = true;
             waitForAnswer = false;
         }
     }

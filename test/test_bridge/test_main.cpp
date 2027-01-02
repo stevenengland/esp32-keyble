@@ -2078,6 +2078,257 @@ void test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one() {
     TEST_ASSERT_EQUAL(FakeSmartLock::STATUS_LOCKED, start.board.lock.lockStatus);
 }
 
+// What the broker keeps for one of the bridge's topics.
+std::string kept(BridgeOnFakeBoard &board, const std::string &suffix) {
+    return board.mqtt.kept(TOPIC + suffix);
+}
+
+void test_the_broker_keeps_online_until_the_connection_breaks_and_offline_after_that() {
+    // Given an idle bridge
+    SessionStart start;
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+
+    // When the connection breaks
+    start.board.mqtt.dropSession();
+
+    // Then whoever asks the broker finds "offline", until the bridge is back
+    TEST_ASSERT_EQUAL_STRING("offline", kept(start.board, "/availability").c_str());
+    start.board.bridge.loop();
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+}
+
+void test_the_bridge_is_online_only_once_it_has_subscribed() {
+    // Given a bridge that boots
+    BridgeOnFakeBoard board;
+    LogCapture log;
+
+    // When it has connected for the first time
+    board.bridge.begin();
+
+    // Then it subscribed before it said "online"
+    std::vector<std::string> lines;
+    for (const LogCapture::Entry &entry : log.entries)
+        lines.push_back(entry.line);
+    assertInOrder(lines, {
+        "event=connected",
+        "event=subscribe_sent topic=home/door/command",
+        "event=published topic=home/door/availability value=online",
+    });
+}
+
+void test_a_connection_that_breaks_before_a_session_is_a_failure_until_the_bridge_is_back() {
+    for (bool wifiDrops : {false, true}) {
+        // Given an idle bridge that prepares a status session
+        SessionStart start;
+        start.board.mqtt.receive("1");
+
+        // When the broker connection or WiFi breaks before the bridge says goodbye
+        start.run(2, [&] {
+            if (wifiDrops)
+                start.board.wifi.dropConnection();
+            else
+                start.board.mqtt.dropSession();
+        });
+
+        // Then the broker says "offline", and "online" again after the session
+        TEST_ASSERT_EQUAL_STRING("offline", kept(start.board, "/availability").c_str());
+        start.finish();
+        TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+    }
+}
+
+void test_a_bridge_whose_subscription_is_refused_is_not_online() {
+    // Given a connection that refuses the subscription, so that no command can arrive
+    BridgeOnFakeBoard board;
+    board.mqtt.refusesSubscribe = true;
+
+    // When the bridge boots
+    board.bridge.begin();
+
+    // Then it does not claim to be there
+    TEST_ASSERT_EQUAL_STRING("", kept(board, "/availability").c_str());
+}
+
+void test_a_lock_session_does_not_look_like_a_failure() {
+    // Given an idle bridge
+    SessionStart start;
+
+    // When a status session runs
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // Then the broker still says "online" while WiFi is off, and published no last will up to the end
+    TEST_ASSERT_EQUAL_STRING("online", kept(start.board, "/availability").c_str());
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("status", start.sessions().c_str());
+    TEST_ASSERT_EQUAL(0, start.board.mqtt.lastWillsPublished);
+}
+
+void test_the_broker_keeps_the_values_but_no_command() {
+    // Given an idle bridge with a lock that is unlocked, heard at -70 dBm and has a good battery
+    SessionStart start;
+
+    // When a status session starts
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+
+    // Then the broker keeps "working", and after the session the result
+    TEST_ASSERT_EQUAL_STRING("working", kept(start.board, "/task").c_str());
+    start.finish();
+    TEST_ASSERT_EQUAL_STRING("unlocked", kept(start.board, "/state").c_str());
+    TEST_ASSERT_EQUAL_STRING("waiting", kept(start.board, "/task").c_str());
+    TEST_ASSERT_EQUAL_STRING("true", kept(start.board, "/battery").c_str());
+    TEST_ASSERT_EQUAL_STRING("-70", kept(start.board, "/rssi").c_str());
+
+    // And the command reset went out without the retain flag
+    TEST_ASSERT_TRUE(start.board.published("/command", "0"));
+    TEST_ASSERT_EQUAL_STRING("", start.board.mqtt.retained.c_str());
+}
+
+void test_battery_and_signal_are_published_only_when_this_session_measured_them() {
+    const struct {
+        bool heard;
+        size_t signals;
+        const char *line;
+    } cases[] = {
+        {false, 0, "event=result_published state=timeout battery=unknown rssi=unknown"},
+        {true, 1, "event=result_published state=timeout battery=unknown rssi=-91"},
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge that knows both values from its boot session
+        SessionStart start;
+
+        // When the lock is not heard any more, or is heard but takes no connection
+        start.board.lock.inRange = expected.heard;
+        start.board.lock.acceptsConnections = false;
+        start.board.lock.rssi = -91;
+        start.board.mqtt.receive("1");
+        start.finish();
+
+        // Then no old value is published as if it were new
+        TEST_ASSERT_EQUAL_STRING("timeout", kept(start.board, "/state").c_str());
+        TEST_ASSERT_EQUAL(0, start.board.publishedOn("/battery").size());
+        TEST_ASSERT_EQUAL(expected.signals, start.board.publishedOn("/rssi").size());
+        TEST_ASSERT_TRUE_MESSAGE(start.log.contains(expected.line), expected.line);
+    }
+}
+
+// Breaks the connection once, right after the bridge has published this message.
+void breakConnectionAfter(SessionStart &start, const std::string &suffix, const std::string &message, bool wifiDrops) {
+    bool broken = false;
+    start.board.alsoWhileWaiting = [&start, suffix, message, wifiDrops, broken]() mutable {
+        if (broken || !start.board.published(suffix, message))
+            return;
+        broken = true;
+        if (wifiDrops)
+            start.board.wifi.dropConnection();
+        else
+            start.board.mqtt.dropSession();
+    };
+}
+
+void test_a_result_whose_connection_breaks_is_published_after_the_reconnect() {
+    for (bool wifiDrops : {false, true}) {
+        // Given a lock session that has started, and a status request behind it
+        SessionStart start;
+        start.board.mqtt.receive("3");
+        start.run(SessionStart::STEPS, [&] { start.board.mqtt.receive("1"); });
+        start.forgetThePast();
+
+        // When the connection breaks between the state and the rest of the result
+        breakConnectionAfter(start, "/state", "locked", wifiDrops);
+        start.finish();
+
+        // Then the whole result is published after the reconnect, before the next command starts
+        std::vector<std::string> lines;
+        for (const LogCapture::Entry &entry : start.log.entries)
+            lines.push_back(entry.line);
+        assertInOrder(lines, {
+            "event=published topic=home/door/state value=locked",
+            "event=publish_failed topic=home/door/task value=waiting",
+            "event=connected",
+            "event=published topic=home/door/state value=locked",
+            "event=published topic=home/door/task value=waiting",
+            "event=published topic=home/door/battery value=true",
+            "event=result_published state=locked",
+            "event=session_started command=status",
+        });
+
+        // And each of the two sessions counts as published once
+        TEST_ASSERT_EQUAL(2, start.log.count("event=result_published"));
+    }
+}
+
+void test_a_result_that_a_live_connection_refuses_does_not_block_the_next_command() {
+    // Given a bridge in a status session, and a connection that then refuses every message
+    SessionStart start;
+    start.board.mqtt.receive("1");
+    start.run(0, nullptr);
+    start.board.mqtt.refusesPublish = true;
+    start.finish();
+    TEST_ASSERT_TRUE(start.log.contains("level=warning area=MQTT event=publish_failed topic=home/door/state value=unlocked"));
+
+    // When the connection takes messages again and "lock" arrives
+    start.board.mqtt.refusesPublish = false;
+    start.board.mqtt.published.clear();
+    start.board.mqtt.receive("3");
+    start.finish();
+
+    // Then it runs, and the refused result does not come later
+    TEST_ASSERT_EQUAL_STRING("status lock", start.sessions().c_str());
+    const std::vector<std::string> expected = {"locked"};
+    TEST_ASSERT_TRUE(expected == start.board.publishedOn("/state"));
+}
+
+void test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refused() {
+    for (bool refused : {false, true}) {
+        // Given a status session whose Bluetooth link never closes
+        SessionStart start;
+        start.board.radio.linkChecksUntilClosed = -1;
+        start.board.mqtt.receive("1");
+        start.run(0, nullptr);
+
+        // When the connection breaks while the result is sent, or stays up and refuses it
+        start.board.mqtt.refusesPublish = refused;
+        if (!refused)
+            breakConnectionAfter(start, "/state", "unlocked", false);
+        bool restarted = false;
+        try {
+            start.finish();
+        } catch (const BoardRestarted &) {
+            restarted = true;
+        }
+
+        // Then the board restarts, but only after the broker has the whole result, if it can have it
+        TEST_ASSERT_TRUE(restarted);
+        TEST_ASSERT_EQUAL_STRING(refused ? "working" : "waiting", kept(start.board, "/task").c_str());
+        TEST_ASSERT_EQUAL(refused ? 0 : 1, start.log.count("event=result_published"));
+    }
+}
+
+void test_a_connection_that_breaks_while_the_result_is_sent_is_a_warning() {
+    const struct {
+        bool wifiDrops;
+        const char *line;
+    } cases[] = {
+        {false, "level=warning area=MQTT event=connection_lost"},
+        {true, "level=warning area=WiFi event=connection_lost"},
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge in a status session
+        SessionStart start;
+        start.board.mqtt.receive("1");
+        start.run(0, nullptr);
+
+        // When the connection breaks between the state and the rest of the result
+        breakConnectionAfter(start, "/state", "unlocked", expected.wifiDrops);
+        start.finish();
+
+        // Then the loss is a warning, as it is for an idle bridge
+        TEST_ASSERT_EQUAL_MESSAGE(1, start.log.count(expected.line), expected.line);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_boot_publishes_the_lock_state_battery_and_signal);
@@ -2184,5 +2435,16 @@ int main() {
     RUN_TEST(test_three_toggles_are_one);
     RUN_TEST(test_a_toggle_behind_an_expired_command_is_dropped_with_it);
     RUN_TEST(test_a_toggle_that_follows_a_fresh_command_survives_an_expired_one);
+    RUN_TEST(test_the_broker_keeps_online_until_the_connection_breaks_and_offline_after_that);
+    RUN_TEST(test_the_bridge_is_online_only_once_it_has_subscribed);
+    RUN_TEST(test_a_connection_that_breaks_before_a_session_is_a_failure_until_the_bridge_is_back);
+    RUN_TEST(test_a_bridge_whose_subscription_is_refused_is_not_online);
+    RUN_TEST(test_a_lock_session_does_not_look_like_a_failure);
+    RUN_TEST(test_the_broker_keeps_the_values_but_no_command);
+    RUN_TEST(test_battery_and_signal_are_published_only_when_this_session_measured_them);
+    RUN_TEST(test_a_result_whose_connection_breaks_is_published_after_the_reconnect);
+    RUN_TEST(test_a_result_that_a_live_connection_refuses_does_not_block_the_next_command);
+    RUN_TEST(test_the_restart_after_a_stuck_link_waits_until_the_result_is_taken_or_refused);
+    RUN_TEST(test_a_connection_that_breaks_while_the_result_is_sent_is_a_warning);
     return UNITY_END();
 }

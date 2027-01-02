@@ -189,11 +189,16 @@ The bridge publishes to the given topic you entered at setup.
 
 Endpoints are:
 
+- /availability online; the bridge is connected to the broker, offline; the connection broke
 - /battery true for good, false for low
 - /command 1 for status, 2 to unlock, 3 to lock, 4 to open and 5 to toggle)
 - /rssi signalstrength
 - /state as strings; locked, unlocked, open, moving, timeout
 - /task working; if the lock has already received a command to be executed, waiting; ready to receive a command
+
+The broker keeps the last value of `/availability`, `/state`, `/task`, `/battery` and `/rssi` (retained messages), so a client that subscribes later gets them at once. `/battery` comes only from a session in which the lock answered, and `/rssi` only from one in which the lock was heard.
+
+A lock session takes the bridge off WiFi for a moment. `/availability` stays `online` meanwhile, and `/task` says `working`. This has two limits. The broker notices a dead connection only after about 20 seconds (1.5 times the keep-alive of 15 seconds). And a bridge that dies in the middle of a session, or cannot get back to WiFi or the broker after it, stays `online` until it is back. In that case `/task` stays `working`, because the result was never published.
 
 Send commands without the retain flag. The bridge ignores a command that the broker kept and sends after a (re)connect, and clears it there. A command that moves the lock is also dropped when it has waited for more than 60 seconds, for example because the lock did not answer the command before it. Two toggles that wait together cancel each other out, and only the status is requested.
 
