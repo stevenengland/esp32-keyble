@@ -154,11 +154,42 @@ void test_the_log_shows_the_size_of_the_message_but_not_its_text() {
     }
 }
 
+void test_the_lock_state_is_a_clear_answer_or_unknown() {
+    const struct {
+        uint8_t lockStatus;
+        bool inRange;
+        const char *option; // the word that Home Assistant takes for this state
+        const char *state;  // the word for everybody else
+    } cases[] = {
+        {FakeSmartLock::STATUS_LOCKED, true, "state_locked", "locked"},
+        {FakeSmartLock::STATUS_UNLOCKED, true, "state_unlocked", "unlocked"},
+        {FakeSmartLock::STATUS_OPEN, true, "state_open", "open"},
+        {FakeSmartLock::STATUS_LOCKED, false, "payload_reset", "timeout"},
+        {MOVING, true, "payload_reset", "moving"},
+        {7, true, "payload_reset", "unknown"}, // the lock does not say what it is
+    };
+    for (const auto &expected : cases) {
+        // Given a bridge that knows a clear state from its boot
+        BridgeWithHomeAssistant home;
+
+        // When a status session ends this way
+        home.board.lock.lockStatus = expected.lockStatus;
+        home.board.lock.inRange = expected.inRange;
+        home.board.mqtt.receive("1");
+        home.finish();
+
+        // Then Home Assistant gets its word for it, and the old topic keeps the one it always had
+        TEST_ASSERT_EQUAL_STRING(home.option("lock", expected.option).c_str(), home.state("lock").c_str());
+        TEST_ASSERT_EQUAL_STRING(expected.state, home.board.mqtt.kept(TOPIC + "/state").c_str());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_broker_keeps_a_message_that_describes_the_lock_after_every_connect);
     RUN_TEST(test_lock_unlock_and_open_from_home_assistant_do_what_they_say);
     RUN_TEST(test_every_entity_is_available_until_the_connection_breaks);
     RUN_TEST(test_the_log_shows_the_size_of_the_message_but_not_its_text);
+    RUN_TEST(test_the_lock_state_is_a_clear_answer_or_unknown);
     return UNITY_END();
 }

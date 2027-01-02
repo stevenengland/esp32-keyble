@@ -37,7 +37,12 @@ std::string deviceDescription(const std::string &deviceId, const Settings &setti
         .add("command_topic", settings.mqttTopic + "/command")
         .add("payload_lock", "3")
         .add("payload_unlock", "2")
-        .add("payload_open", "4");
+        .add("payload_open", "4")
+        .add("state_topic", settings.mqttTopic + "/lock_state")
+        .add("state_locked", "locked")
+        .add("state_unlocked", "unlocked")
+        .add("state_open", "open")
+        .add("payload_reset", "unknown");
 
     JsonObject components;
     components.add("lock", lock);
