@@ -25,9 +25,10 @@ Some changes/additions made:
 ## Development
 
 Unit tests run on the host, without the board: `pio test -e native`. The
-protocol code (`lib/eQ3`) and the MQTT/WiFi/BLE flow (`lib/Bridge`) are tested
-through their public interfaces against fakes of the hardware in
-`test/support`, including a fake Smart Lock that speaks the keyble protocol.
+protocol code (`lib/eQ3`), the MQTT/WiFi/BLE flow (`lib/Bridge`) and the
+message for Home Assistant (`lib/HomeAssistant`) are tested through their public
+interfaces against fakes of the hardware in `test/support`, including a fake
+Smart Lock that speaks the keyble protocol.
 
 No local compiler is needed; the scripts run PlatformIO in Docker:
 
